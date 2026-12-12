@@ -1,0 +1,12 @@
+{
+  "name": "VD super APP",
+  "description": "A powerful optical character recognition tool that uses Google's Gemini AI to instantly extract text from scanned PDF documents with high accuracy.",
+  "requestFramePermissions": [
+    "geolocation",
+    "microphone",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
