@@ -1,6 +1,7 @@
 import React from 'react';
-import { File as FileIcon, X, Check, AlertCircle, ImageIcon, FileText, FileType2 } from './Icons';
+import { File as FileIcon, X, Check, AlertCircle, ImageIcon, FileText, FileType2, Layers } from './Icons';
 import { FileData } from '../types';
+import { isPptxFile } from '../utils/pptxParser';
 
 interface UploadedFileCardProps {
   fileData: FileData;
@@ -28,6 +29,7 @@ export const UploadedFileCard: React.FC<UploadedFileCardProps> = ({
   const isPdf = file.type === 'application/pdf';
   const isTxt = file.type === 'text/plain';
   const isDocx = file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const isPptx = isPptxFile(file);
 
   let IconComponent = FileIcon;
   let extBadge = 'FILE';
@@ -44,6 +46,9 @@ export const UploadedFileCard: React.FC<UploadedFileCardProps> = ({
   } else if (isDocx) {
     IconComponent = FileType2;
     extBadge = 'DOCX';
+  } else if (isPptx) {
+    IconComponent = Layers;
+    extBadge = 'PPTX';
   }
 
   const sizeFormatted =

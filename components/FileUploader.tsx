@@ -103,7 +103,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
           ref={fileInputRef}
           type="file"
           className="hidden"
-          accept="image/*,.pdf,.txt,.docx,.heic,.heif"
+          accept="image/*,.pdf,.txt,.docx,.pptx,.heic,.heif,application/vnd.openxmlformats-officedocument.presentationml.presentation"
           onClick={(e) => e.stopPropagation()}
           onChange={handleFileInput}
           multiple

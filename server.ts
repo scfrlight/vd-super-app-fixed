@@ -39,7 +39,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
 const app = express();
@@ -62,8 +62,8 @@ const setupSseHeaders = (res: Response) => {
 
 app.post('/api/gemini/extract', async (req: Request, res: Response) => {
   try {
-    const { mimeType, base64Data, docxHtml } = req.body ?? {};
-    if (typeof mimeType !== 'string' || (!base64Data && !docxHtml)) {
+    const { mimeType, base64Data, docxHtml, pptxContent } = req.body ?? {};
+    if (typeof mimeType !== 'string' || (!base64Data && !docxHtml && !pptxContent)) {
       res.status(400).json({ error: 'Invalid document payload.' });
       return;
     }

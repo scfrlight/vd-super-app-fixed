@@ -6,15 +6,26 @@ import {
   HarmBlockThreshold,
 } from '@google/genai';
 import type { Content, LiveServerMessage } from '@google/genai';
-import type { OcrSettings, EmailContent, Language, PodcastStyleId, ImageDescriptionDepth, PodcastFidelityId } from '../types.ts';
+import type { OcrSettings, EmailContent, Language, PodcastLanguage, PodcastStyleId, ImageDescriptionDepth, PodcastFidelityId } from '../types.ts';
 import { getPodcastStyleById } from '../utils/podcastStyles.ts';
 import { getPodcastFidelityById } from '../utils/podcastFidelity.ts';
+import { isPptxFile, parsePptxArrayBuffer } from '../utils/pptxParser.ts';
 
-const getApiKey = () => process.env.GEMINI_API_KEY || process.env.API_KEY;
+const getApiKey = () => (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
 
-const createClient = (apiVersion?: string) => {
+const clientCache = new Map<string, { apiKey: string; client: GoogleGenAI }>();
+
+const getClient = (apiVersion?: string): GoogleGenAI => {
   const apiKey = getApiKey();
-  return new GoogleGenAI({
+  if (!apiKey) {
+    throw new Error('Server API key is not configured. Please set GEMINI_API_KEY in Settings > Secrets.');
+  }
+  const cacheKey = apiVersion || 'default';
+  const cached = clientCache.get(cacheKey);
+  if (cached && cached.apiKey === apiKey) {
+    return cached.client;
+  }
+  const client = new GoogleGenAI({
     apiKey,
     ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
@@ -23,13 +34,14 @@ const createClient = (apiVersion?: string) => {
       },
     },
   });
+  clientCache.set(cacheKey, { apiKey, client });
+  return client;
 };
 
-// Shared module-scope Gemini clients
-export const ai = createClient();
-export const ttsAi = createClient('v1beta');
-export const liveAi = createClient('v1beta');
-export const imageAi = createClient('v1beta');
+export const getAi = () => getClient();
+export const getTtsAi = () => getClient('v1beta');
+export const getLiveAi = () => getClient('v1beta');
+export const getImageAi = () => getClient('v1beta');
 
 const SAFE_SAFETY_SETTINGS = [
   { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
@@ -88,6 +100,17 @@ const getErrStatus = (error: unknown): number | undefined => {
   return undefined;
 };
 
+const isDailyQuotaError = (error: unknown): boolean => {
+  const msg = (error as { message?: string })?.message || '';
+  return (
+    msg.includes('GenerateRequestsPerDay') ||
+    msg.includes('requests per day limit exceeded') ||
+    msg.includes('PerDay')
+  );
+};
+
+let flashTtsDailyQuotaUntil = 0;
+
 const generateContentWithRetry = async (
   client: GoogleGenAI,
   request: Parameters<GoogleGenAI['models']['generateContent']>[0]
@@ -95,18 +118,31 @@ const generateContentWithRetry = async (
   const primaryModel = request.model;
   const maxRetries = 2;
 
+  if (primaryModel === 'gemini-3.8-flash-tts' && Date.now() < flashTtsDailyQuotaUntil) {
+    return client.models.generateContent({
+      ...request,
+      model: 'gemini-3.8-flash-lite-tts',
+    });
+  }
+
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await client.models.generateContent(request);
     } catch (error) {
       const status = getErrStatus(error);
-      const isRetryable = status === 429 || status === 503 || status === 500;
+      const dailyQuotaHit = status === 429 && isDailyQuotaError(error);
+
+      if (dailyQuotaHit && primaryModel === 'gemini-3.8-flash-tts') {
+        flashTtsDailyQuotaUntil = Date.now() + 15 * 60 * 1000;
+      }
+
+      const isRetryable = !dailyQuotaHit && (status === 429 || status === 503 || status === 500);
       if (isRetryable && attempt < maxRetries) {
         await sleep(900 * (attempt + 1));
         continue;
       }
 
-      if ((status === 429 || status === 404) && primaryModel === 'gemini-4-hydrogen') {
+      if ((status === 429 || status === 404 || status === 503) && primaryModel === 'gemini-4-hydrogen') {
         const fallbackConfig = { ...(request.config || {}) } as Record<string, unknown>;
         delete fallbackConfig.thinkingConfig;
         try {
@@ -121,6 +157,25 @@ const generateContentWithRetry = async (
         }
       }
 
+      if ((status === 429 || status === 404 || status === 503 || status === 500) && primaryModel === 'gemini-3.8-flash-tts') {
+        for (let fbAttempt = 0; fbAttempt < 2; fbAttempt++) {
+          try {
+            if (fbAttempt > 0) await sleep(1500);
+            return await client.models.generateContent({
+              ...request,
+              model: 'gemini-3.8-flash-lite-tts',
+            });
+          } catch (fallbackErr) {
+            const fbStatus = getErrStatus(fallbackErr);
+            if ((fbStatus === 429 || fbStatus === 503) && fbAttempt === 0) {
+              continue;
+            }
+            console.warn('[Gemini TTS Fallback Error]', (fallbackErr as Error)?.message || fallbackErr);
+            throw fallbackErr;
+          }
+        }
+      }
+
       throw error;
     }
   }
@@ -131,6 +186,7 @@ const generateContentWithRetry = async (
 export const extractTextFromDocumentServer = async (params: {
   base64Data?: string;
   docxHtml?: string;
+  pptxContent?: string;
   mimeType: string;
   settings?: Partial<OcrSettings>;
   extractEmailFields?: boolean;
@@ -139,10 +195,10 @@ export const extractTextFromDocumentServer = async (params: {
   imageDescriptionDepth?: ImageDescriptionDepth;
   allowNsfw?: boolean;
 }): Promise<string> => {
-  ensureApiKey();
   const {
     base64Data,
     docxHtml,
+    pptxContent,
     mimeType,
     settings = {},
     extractEmailFields = false,
@@ -156,6 +212,7 @@ export const extractTextFromDocumentServer = async (params: {
     mimeType === 'image/jpg' ? 'image/jpeg' : mimeType || 'application/octet-stream';
 
   const isDocx = normalizedMimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const isPptx = isPptxFile(normalizedMimeType);
   const isImage = normalizedMimeType.startsWith('image/');
   const isText = normalizedMimeType === 'text/plain';
 
@@ -184,6 +241,27 @@ export const extractTextFromDocumentServer = async (params: {
   ].filter(Boolean);
   const smartConfig = smartParts.length > 0 ? `Smart transcription parameters: ${smartParts.join('; ')}.` : '';
 
+  let resolvedPptxContent = (pptxContent || '').trim();
+  if (isPptx && !resolvedPptxContent && base64Data) {
+    const parsed = await parsePptxArrayBuffer(Buffer.from(base64Data, 'base64'), {
+      ignoreHeadersFooters,
+    });
+    resolvedPptxContent = (outputFormat === 'text' ? parsed.formattedPlainText : parsed.formattedMarkdown).trim();
+  }
+
+  if (isPptx) {
+    if (!resolvedPptxContent) {
+      throw new Error('No readable text found in this PowerPoint presentation.');
+    }
+    const hasExplicitTargetLanguage = Boolean(settings.language && settings.language !== 'Auto');
+    // Preserve exact bilingual/original slide layout deterministically unless smart transformation or forced target language is requested
+    if (smartParts.length === 0 && !hasExplicitTargetLanguage) {
+      return resolvedPptxContent;
+    }
+  }
+
+  ensureApiKey();
+
   let userPrompt = `Extract content from this file. ${langInstruction} ${formatInstruction} ${cleanInstruction} ${advancedDocInstruction} ${smartConfig}`.trim();
 
   if (isImage && smartDescriptionFlag) {
@@ -202,7 +280,21 @@ export const extractTextFromDocumentServer = async (params: {
   }
 
   let contents: Content;
-  if (isDocx) {
+  if (isPptx) {
+    const pptxLanguageRule =
+      settings.language && settings.language !== 'Auto'
+        ? `Output language: ${settings.language}.`
+        : 'Preserve the original language(s) of each slide verbatim (do NOT translate mixed Russian/English or other languages).';
+    contents = {
+      role: 'user',
+      parts: [
+        {
+          text: `Refine and format this extracted PowerPoint slide-by-slide content cleanly. Keep slide numbering, headings, bullet hierarchy, Markdown tables, and speaker notes well-structured. ${pptxLanguageRule} ${formatInstruction} ${smartConfig}`.trim(),
+        },
+        { text: resolvedPptxContent },
+      ],
+    };
+  } else if (isDocx) {
     if (!docxHtml) {
       throw new Error('DOCX HTML content is missing.');
     }
@@ -235,12 +327,14 @@ export const extractTextFromDocumentServer = async (params: {
     };
   }
 
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents,
     config: {
       safetySettings: getSafetySettings(allowNsfw),
-      ...(isImage && smartDescriptionFlag ? { maxOutputTokens: 8192 } : {}),
+      ...((isImage && smartDescriptionFlag) || isPptx
+        ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+        : {}),
     },
   });
 
@@ -283,7 +377,7 @@ Previous ending:
 Continue cleanly with new paragraphs:`;
 
       try {
-        const contRes = await generateContentWithRetry(ai, {
+        const contRes = await generateContentWithRetry(getAi(), {
           model: 'gemini-4-hydrogen',
           contents: {
             role: 'user',
@@ -294,7 +388,7 @@ Continue cleanly with new paragraphs:`;
           },
           config: {
             safetySettings: getSafetySettings(allowNsfw),
-            maxOutputTokens: 8192,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
         const extra = (contRes.text || '').trim();
@@ -354,7 +448,7 @@ const splitSourceIntoChunks = (text: string, maxChunkChars: number = 3800): stri
 
 export const generatePodcastScriptServer = async (params: {
   text: string;
-  targetLanguage: Language;
+  targetLanguage: PodcastLanguage;
   host1Name: string;
   host2Name: string;
   dialogueStyle?: PodcastStyleId;
@@ -390,12 +484,22 @@ export const generatePodcastScriptServer = async (params: {
   const minTotalWords = Math.round(targetTotalWords * 0.85);
   const perChunkTargetWords = Math.max(260, Math.round(targetTotalWords / chunks.length));
 
+  const isBilingual = targetLanguage === 'Bilingual';
+  const languageLabelForPrompt = isBilingual
+    ? 'mixed Russian and English (RU + EN bilingual)'
+    : targetLanguage;
+
   let openingRule = '';
   if (targetLanguage === 'Russian') {
     openingRule = `MANDATORY PERSONALIZED GREETING & OPENING (FIRST CHUNK ONLY):
 - Line 1 (${host1Name}): MUST begin word-for-word with "Всем привет, мы на подкасте, сегодня поболтаем!", greet ${host2Name} directly by name (e.g., "Привет, ${host2Name}!"), and transition smoothly in first person ("Мы сегодня здесь, и мы обсуждаем вот это фото..." or "вот эту картинку..." / this topic) in the "${stylePreset.title}" vibe.
 - Line 2 (${host2Name}): MUST greet ${host1Name} back by name (e.g., "Привет, ${host1Name}!" / "Салют, ${host1Name}!") and react immediately in first person ("Я...", "Мы...") in the "${stylePreset.title}" tone.
 - CRITICAL AFTER LINE 2: After this mutual name greeting in Lines 1–2, do NOT keep repeating ${host1Name}'s or ${host2Name}'s names inside the dialogue sentences—keep everything natural first-person ("я", "мы", "ты")!`;
+  } else if (isBilingual) {
+    openingRule = `MANDATORY PERSONALIZED GREETING & OPENING (FIRST CHUNK ONLY):
+- Line 1 (${host1Name}): MUST begin word-for-word with "Всем привет, мы на подкасте, сегодня поболтаем!", greet ${host2Name} directly by name (e.g., "Привет, ${host2Name}!"), and introduce the bilingual material in first person in the "${stylePreset.title}" vibe, naturally keeping English titles/terms in English.
+- Line 2 (${host2Name}): MUST greet ${host1Name} back by name (e.g., "Привет, ${host1Name}!") and jump right into the discussion in first person, seamlessly blending Russian and English where appropriate.
+- CRITICAL AFTER LINE 2: After this mutual name greeting in Lines 1–2, do NOT keep repeating ${host1Name}'s or ${host2Name}'s names inside the dialogue sentences!`;
   } else if (targetLanguage === 'Slovak') {
     openingRule = `MANDATORY PERSONALIZED GREETING & OPENING (FIRST CHUNK ONLY):
 - Line 1 (${host1Name}): Begin with "Ahojte všetci, sme na podcaste, dnes si pokecáme!", greet ${host2Name} by name ("Ahoj, ${host2Name}!"), and introduce the photo/topic in first person.
@@ -408,6 +512,15 @@ export const generatePodcastScriptServer = async (params: {
 - After Lines 1–2, keep everything first-person without repeating names inside the sentences.`;
   }
 
+  const languageRule = isBilingual
+    ? `6. BILINGUAL MIXED RUSSIAN + ENGLISH MODE:
+- Write a genuinely bilingual RU + EN dialogue matching the languages of the source file!
+- Speak Russian parts and commentary in natural Russian (Cyrillic script).
+- Speak English parts, English headings, English phrases, technical terms, product names, quotes, and English passages strictly in English (Latin script) — NEVER transliterate English words into Cyrillic (never write "дизайн-систем" or "бэкенд" when the source writes "Design System" or "backend"; keep the actual English words in English!).
+- If the source alternates between Russian and English sections or embeds English words inside Russian sentences (or vice versa), both hosts naturally voice Russian segments in Russian and English words/sentences in English with smooth transitions.
+- Leave clean spaces around English words inside Russian sentences and do NOT wrap abbreviations or translations in parentheses or brackets.`
+    : `6. Output EXCLUSIVELY in ${targetLanguage}.`;
+
   const personaSystemInstruction = [
     `You are an expert first-person dialogue & podcast scriptwriter.`,
     `INDEPENDENT DIALOGUE PARAMETERS:`,
@@ -419,7 +532,7 @@ export const generatePodcastScriptServer = async (params: {
     `3. FACTUAL INTEGRITY: Keep real facts from the source accurate; clearly frame any invented tangent, comparison, or exaggeration as an opinion or joke, never as a fact from the source.`,
     `4. STRICTLY FIRST-PERSON ("от первого лица"): Both speakers talk directly as "я / мы" (or "I / we"). Never narrate in the third person ("${host1Name} говорит...", etc.).`,
     `5. NO STAGE DIRECTIONS OR REPEATED NAMES: Never put parentheses, brackets, or asterisks like "(смеётся)" or "[пауза]" because TTS reads everything aloud. After the initial greeting in Lines 1–2, do NOT call each other by name repeatedly inside spoken lines.`,
-    `6. Output EXCLUSIVELY in ${targetLanguage}.`,
+    languageRule,
     `7. REQUIRED FORMAT: Strictly one turn per line using "${host1Name}: [spoken dialogue]" or "${host2Name}: [spoken dialogue]" with no extra headings or markdown.`,
     systemInstruction?.trim() || '',
   ]
@@ -464,10 +577,10 @@ Previous dialogue lines (continue seamlessly without re-introducing or greeting 
 ${previousTail}
 
 ${lengthTargetNote}
-Continue mid-conversation cleanly, cover this entire section thoroughly according to "${fidelityPreset.title}" fidelity and "${stylePreset.title}" style, and keep momentum flowing into the next part without wrapping up yet.`;
+Continue mid-conversation cleanly, cover this entire section thoroughly according to the "${fidelityPreset.title}" fidelity and "${stylePreset.title}" style, and keep momentum flowing into the next part without wrapping up yet.`;
 
     const prompt = `
-      Write an alive, engaging two-host dialogue in ${targetLanguage}.
+      Write an alive, engaging two-host dialogue in ${languageLabelForPrompt}.
 
       STYLE: ${stylePreset.title} — ${stylePreset.subtitle}
       FIDELITY: ${fidelityPreset.title} — ${fidelityPreset.subtitle}
@@ -486,13 +599,13 @@ Continue mid-conversation cleanly, cover this entire section thoroughly accordin
       ${host2Name}: [Line of spoken dialogue]
     `;
 
-    const response = await generateContentWithRetry(ai, {
+    const response = await generateContentWithRetry(getAi(), {
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
         systemInstruction: personaSystemInstruction,
         safetySettings: getSafetySettings(usePermissiveSafety),
-        maxOutputTokens: 8192,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
 
@@ -515,7 +628,7 @@ Continue mid-conversation cleanly, cover this entire section thoroughly accordin
       .join('\n');
 
     const expandPrompt = `
-      The current podcast dialogue in ${targetLanguage} is slightly too brief (${currentScriptWords} words instead of ~${targetTotalWords} words).
+      The current podcast dialogue in ${languageLabelForPrompt} is slightly too brief (${currentScriptWords} words instead of ~${targetTotalWords} words).
       Continue seamlessly after these final lines (do NOT greet again, do NOT repeat earlier points), adding roughly ${missingWords} more words of rich, lively back-and-forth commentary, deeper reactions, and nuanced observations grounded in the source, ending with a natural closing sign-off.
 
       Previous lines:
@@ -530,13 +643,13 @@ Continue mid-conversation cleanly, cover this entire section thoroughly accordin
     `;
 
     try {
-      const expandRes = await generateContentWithRetry(ai, {
+      const expandRes = await generateContentWithRetry(getAi(), {
         model: 'gemini-4-hydrogen',
         contents: expandPrompt,
         config: {
           systemInstruction: personaSystemInstruction,
           safetySettings: getSafetySettings(usePermissiveSafety),
-          maxOutputTokens: 8192,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
       const extraLines = (expandRes.text || '').trim();
@@ -572,10 +685,28 @@ export const generatePodcastAudioServer = async (params: {
   host1Name: string;
   host2Name: string;
   dialogueStyle?: PodcastStyleId;
+  podcastLanguage?: PodcastLanguage;
 }): Promise<{ audioBase64: string; mimeType: string }> => {
   ensureApiKey();
-  const { script, host1Voice, host2Voice, host1Name, host2Name, dialogueStyle = 'standard' } = params;
+  const {
+    script,
+    host1Voice,
+    host2Voice,
+    host1Name,
+    host2Name,
+    dialogueStyle = 'standard',
+    podcastLanguage,
+  } = params;
   const stylePreset = getPodcastStyleById(dialogueStyle);
+
+  const hasCyrillic = /[а-яА-ЯёЁ]/.test(script);
+  const hasLatin = /[a-zA-Z]{2,}/.test(script);
+  const isBilingualScript = podcastLanguage === 'Bilingual' || (hasCyrillic && hasLatin);
+
+  const formatHostStyle = (baseStyle: string) =>
+    isBilingualScript
+      ? `${baseStyle}. Bilingual Russian and English speaker: pronounce Russian words naturally in native Russian and English words or phrases clearly in native English.`
+      : baseStyle;
 
   const mapVoice = (voiceName: string, defaultFallback: string) =>
     STANDARD_VOICES.includes(voiceName) ? voiceName : defaultFallback;
@@ -583,39 +714,61 @@ export const generatePodcastAudioServer = async (params: {
   const apiVoice1 = mapVoice(host1Voice, 'Fenrir');
   const apiVoice2 = mapVoice(host2Voice, 'Kore');
 
+  const speaker1 = (host1Name || 'Алекс').trim();
+  const rawSpeaker2 = (host2Name || 'София').trim();
+  const speaker2 = rawSpeaker2.toLowerCase() === speaker1.toLowerCase() ? `${rawSpeaker2} 2` : rawSpeaker2;
+
   const lines = script.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const h1Regex = new RegExp(
-    `^\\*{0,2}(?:${escapeRegExp(host1Name)}|Ведущий\\s*1|Host\\s*1|Speaker\\s*1)\\*{0,2}\\s*:\\s*(.+)$`,
+    `^(?:\\d+\\.\\s*)?\\*{0,2}(?:${escapeRegExp(speaker1)}|Ведущий\\s*1|Host\\s*1|Speaker\\s*1)\\s*:?\\*{0,2}\\s*:?\\s*(.+)$`,
     'i'
   );
   const h2Regex = new RegExp(
-    `^\\*{0,2}(?:${escapeRegExp(host2Name)}|Ведущ(?:ий|ая)\\s*2|Host\\s*2|Speaker\\s*2)\\*{0,2}\\s*:\\s*(.+)$`,
+    `^(?:\\d+\\.\\s*)?\\*{0,2}(?:${escapeRegExp(speaker2)}|Ведущ(?:ий|ая)\\s*2|Host\\s*2|Speaker\\s*2)\\s*:?\\*{0,2}\\s*:?\\s*(.+)$`,
+    'i'
+  );
+  const strictH1Regex = new RegExp(
+    `^(?:\\d+\\.\\s*)?\\*{0,2}(?:${escapeRegExp(speaker1)}|Ведущий\\s*1|Host\\s*1|Speaker\\s*1)\\*{0,2}\\s*:\\s*(.+)$`,
+    'i'
+  );
+  const strictH2Regex = new RegExp(
+    `^(?:\\d+\\.\\s*)?\\*{0,2}(?:${escapeRegExp(rawSpeaker2)}|Ведущ(?:ий|ая)\\s*2|Host\\s*2|Speaker\\s*2)\\*{0,2}\\s*:\\s*(.+)$`,
+    'i'
+  );
+  const boldColonH1Regex = new RegExp(
+    `^(?:\\d+\\.\\s*)?\\*{2}(?:${escapeRegExp(speaker1)}|Ведущий\\s*1|Host\\s*1|Speaker\\s*1):\\*{2}\\s*(.+)$`,
+    'i'
+  );
+  const boldColonH2Regex = new RegExp(
+    `^(?:\\d+\\.\\s*)?\\*{2}(?:${escapeRegExp(rawSpeaker2)}|Ведущ(?:ий|ая)\\s*2|Host\\s*2|Speaker\\s*2):\\*{2}\\s*(.+)$`,
     'i'
   );
   const genericSpeakerRegex = /^\*{0,2}([^:\n]{1,40})\*{0,2}\s*:\s*(.+)$/;
+  void h1Regex;
+  void h2Regex;
 
   const customSpeakerMap = new Map<string, 1 | 2>();
   const parts: Array<{ text: string; speechMetadata: { speaker: string; style?: string } }> = [];
 
   for (const line of lines) {
-    const m1 = line.match(h1Regex);
+    const m1 = line.match(strictH1Regex) || line.match(boldColonH1Regex);
     if (m1) {
       const spoken = cleanSpokenDialogueLine(m1[1]);
       if (spoken) {
         parts.push({
           text: spoken,
-          speechMetadata: { speaker: host1Name, style: stylePreset.ttsStyleHost1 },
+          speechMetadata: { speaker: speaker1, style: formatHostStyle(stylePreset.ttsStyleHost1) },
         });
       }
       continue;
     }
-    const m2 = line.match(h2Regex);
+    const m2 = line.match(strictH2Regex) || line.match(boldColonH2Regex);
     if (m2) {
       const spoken = cleanSpokenDialogueLine(m2[1]);
       if (spoken) {
         parts.push({
           text: spoken,
-          speechMetadata: { speaker: host2Name, style: stylePreset.ttsStyleHost2 },
+          speechMetadata: { speaker: speaker2, style: formatHostStyle(stylePreset.ttsStyleHost2) },
         });
       }
       continue;
@@ -635,8 +788,10 @@ export const generatePodcastAudioServer = async (params: {
         parts.push({
           text: spoken,
           speechMetadata: {
-            speaker: assigned === 1 ? host1Name : host2Name,
-            style: assigned === 1 ? stylePreset.ttsStyleHost1 : stylePreset.ttsStyleHost2,
+            speaker: assigned === 1 ? speaker1 : speaker2,
+            style: formatHostStyle(
+              assigned === 1 ? stylePreset.ttsStyleHost1 : stylePreset.ttsStyleHost2
+            ),
           },
         });
       }
@@ -650,7 +805,7 @@ export const generatePodcastAudioServer = async (params: {
       } else {
         parts.push({
           text: spokenFallback,
-          speechMetadata: { speaker: host1Name, style: stylePreset.ttsStyleHost1 },
+          speechMetadata: { speaker: speaker1, style: formatHostStyle(stylePreset.ttsStyleHost1) },
         });
       }
     }
@@ -659,17 +814,35 @@ export const generatePodcastAudioServer = async (params: {
   if (parts.length === 0) {
     parts.push({
       text: cleanSpokenDialogueLine(script) || script,
-      speechMetadata: { speaker: host1Name, style: stylePreset.ttsStyleHost1 },
+      speechMetadata: { speaker: speaker1, style: formatHostStyle(stylePreset.ttsStyleHost1) },
     });
   }
 
+  const findWavDataStart = (buf: Buffer): number => {
+    if (buf.length < 44 || buf.subarray(0, 4).toString('ascii') !== 'RIFF') return 0;
+    const dataIdx = buf.indexOf('data', 12, 'ascii');
+    if (dataIdx >= 12 && dataIdx + 8 <= buf.length) {
+      return dataIdx + 8;
+    }
+    return 44;
+  };
+
   const concatWavBuffers = (wavBuffers: Buffer[]): Buffer => {
     if (wavBuffers.length === 1) return wavBuffers[0];
-    const header = Buffer.from(wavBuffers[0].subarray(0, 44));
-    const pcmSlices = wavBuffers.map((buf) => (buf.length > 44 ? buf.subarray(44) : buf));
+    const first = wavBuffers[0];
+    const firstDataStart = findWavDataStart(first);
+    if (firstDataStart === 0) {
+      return Buffer.concat(wavBuffers);
+    }
+    const header = Buffer.from(first.subarray(0, firstDataStart));
+    const dataSizeOffset = firstDataStart - 4;
+    const pcmSlices = wavBuffers.map((buf) => {
+      const start = findWavDataStart(buf);
+      return start > 0 ? buf.subarray(start) : buf;
+    });
     const totalPcmLen = pcmSlices.reduce((sum, b) => sum + b.length, 0);
-    header.writeUInt32LE(36 + totalPcmLen, 4);
-    header.writeUInt32LE(totalPcmLen, 40);
+    header.writeUInt32LE(header.length - 8 + totalPcmLen, 4);
+    header.writeUInt32LE(totalPcmLen, dataSizeOffset);
     return Buffer.concat([header, ...pcmSlices]);
   };
 
@@ -691,12 +864,15 @@ export const generatePodcastAudioServer = async (params: {
     batches.push(currentBatch);
   }
 
+  let selectedTtsModel: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts' =
+    Date.now() < flashTtsDailyQuotaUntil ? 'gemini-3.8-flash-lite-tts' : 'gemini-3.8-flash-tts';
+
   const wavBuffers: Buffer[] = [];
   for (let bIdx = 0; bIdx < batches.length; bIdx++) {
     const batch = batches[bIdx];
-    if (bIdx > 0) await sleep(200);
-    const response = await generateContentWithRetry(ttsAi, {
-      model: 'gemini-3.8-flash-tts',
+    if (bIdx > 0) await sleep(350);
+    const response = await generateContentWithRetry(getTtsAi(), {
+      model: selectedTtsModel,
       contents: [{ role: 'user', parts: batch as any }],
       config: {
         responseModalities: [Modality.AUDIO],
@@ -704,11 +880,11 @@ export const generatePodcastAudioServer = async (params: {
           multiSpeakerVoiceConfig: {
             speakerVoiceConfigs: [
               {
-                speaker: host1Name,
+                speaker: speaker1,
                 voiceConfig: { prebuiltVoiceConfig: { voiceName: apiVoice1 } },
               },
               {
-                speaker: host2Name,
+                speaker: speaker2,
                 voiceConfig: { prebuiltVoiceConfig: { voiceName: apiVoice2 } },
               },
             ],
@@ -717,7 +893,12 @@ export const generatePodcastAudioServer = async (params: {
       },
     });
 
-    const chunkB64 = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (Date.now() < flashTtsDailyQuotaUntil) {
+      selectedTtsModel = 'gemini-3.8-flash-lite-tts';
+    }
+
+    const audioPart = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+    const chunkB64 = audioPart?.inlineData?.data;
     if (chunkB64) {
       wavBuffers.push(Buffer.from(chunkB64, 'base64'));
     }
@@ -755,12 +936,16 @@ export const generateSpeechServer = async (params: {
   for (let i = 0; i < speechChunks.length; i++) {
     if (i > 0) await sleep(200);
     const chunk = speechChunks[i];
-    const promptText =
-      language && language.toLowerCase() !== 'english'
-        ? `Say in ${language}:\n\n${chunk}`
-        : chunk;
+    const hasCyrillic = /[а-яА-ЯёЁ]/.test(chunk);
+    const hasLatin = /[a-zA-Z]{2,}/.test(chunk);
+    const isMixed = language === 'Bilingual' || (hasCyrillic && hasLatin);
+    const promptText = isMixed
+      ? `Speak naturally in both Russian and English (pronouncing Russian words in native Russian and English words clearly in native English):\n\n${chunk}`
+      : language && language.toLowerCase() !== 'english'
+      ? `Say in ${language}:\n\n${chunk}`
+      : chunk;
 
-    const response = await generateContentWithRetry(ttsAi, {
+    const response = await generateContentWithRetry(getTtsAi(), {
       model: 'gemini-3.8-flash-lite-tts',
       contents: [
         {
@@ -800,8 +985,8 @@ export const generateImageServer = async (params: {
   ensureApiKey();
   const { prompt, aspectRatio = '1:1', allowNsfw } = params;
 
-  const response = await imageAi.models.generateContent({
-    model: 'gemini-2.5-flash-image',
+  const response = await getImageAi().models.generateContent({
+    model: 'gemini-3.1-flash-lite-image',
     contents: {
       parts: [{ text: prompt }],
     },
@@ -830,8 +1015,8 @@ export const editImageServer = async (params: {
   ensureApiKey();
   const { base64Data, mimeType, prompt, allowNsfw } = params;
 
-  const response = await imageAi.models.generateContent({
-    model: 'gemini-2.5-flash-image',
+  const response = await getImageAi().models.generateContent({
+    model: 'gemini-3.1-flash-lite-image',
     contents: {
       parts: [
         { inlineData: { mimeType, data: base64Data } },
@@ -860,7 +1045,7 @@ export const extractEmailContentServer = async (params: {
 }): Promise<EmailContent> => {
   ensureApiKey();
   const { base64Data, mimeType, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: {
       parts: [
@@ -883,7 +1068,7 @@ export const extractTextFromYouTubeServer = async (params: {
 }): Promise<{ text: string; sourceUrls: string[] }> => {
   ensureApiKey();
   const { url, language, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Provide a detailed transcript or summary of this YouTube video: ${url}. Return the content in ${language}.`,
     config: {
@@ -912,7 +1097,7 @@ export const translateTextServer = async (params: {
 }): Promise<string> => {
   ensureApiKey();
   const { text, targetLanguage, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Translate the following text to ${targetLanguage}:\n\n${text}`,
     config: { safetySettings: getSafetySettings(allowNsfw) },
@@ -927,7 +1112,7 @@ export const transcribeAudioServer = async (params: {
 }): Promise<string> => {
   ensureApiKey();
   const { base64Audio, mimeType, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-3.5-transcribe',
     contents: {
       parts: [
@@ -946,7 +1131,7 @@ export const cleanTextForSpeechServer = async (params: {
 }): Promise<string> => {
   ensureApiKey();
   const { text, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Clean this text for speech synthesis (remove citations, weird formatting, URLs, etc.):\n\n${text}`,
     config: { safetySettings: getSafetySettings(allowNsfw) },
@@ -967,7 +1152,7 @@ export const summarizeTextServer = async (params: {
   else if (type === 'short') prompt += 'Keep it very short and concise.';
   else if (type === 'paragraph') prompt += 'Write a single cohesive paragraph.';
 
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `${prompt}\n\n${text}`,
     config: { safetySettings: getSafetySettings(allowNsfw) },
@@ -981,7 +1166,7 @@ export const extractEntitiesServer = async (params: {
 }): Promise<string> => {
   ensureApiKey();
   const { text, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Extract entities (Person, Organization, Location, Date, etc.) from the text. Return a JSON array of objects with 'name', 'type', and 'mentions' (list of strings).\n\n${text}`,
     config: { responseMimeType: 'application/json', safetySettings: getSafetySettings(allowNsfw) },
@@ -996,7 +1181,7 @@ export const generateQuizServer = async (params: {
 }): Promise<string> => {
   ensureApiKey();
   const { text, language, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Generate a quiz based on the text in ${language}. Return JSON with questions, options, and correct answer.\n\n${text}`,
     config: { safetySettings: getSafetySettings(allowNsfw) },
@@ -1011,7 +1196,7 @@ export const simplifyTextServer = async (params: {
 }): Promise<string> => {
   ensureApiKey();
   const { text, language, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Rewrite this text to be easily understood by a 5-year-old, in ${language}:\n\n${text}`,
     config: { safetySettings: getSafetySettings(allowNsfw) },
@@ -1025,7 +1210,7 @@ export const generateMindMapServer = async (params: {
 }): Promise<string> => {
   ensureApiKey();
   const { text, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Create a Mermaid.js mindmap code for this text. Return only the code block.\n\n${text}`,
     config: { safetySettings: getSafetySettings(allowNsfw) },
@@ -1039,7 +1224,7 @@ export const extractStructuredDataServer = async (params: {
 }) => {
   ensureApiKey();
   const { text, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Extract tabular data or form fields from the text. Return a JSON array of objects with 'type' ('table' or 'form_field') and 'data'.\n\n${text}`,
     config: { responseMimeType: 'application/json', safetySettings: getSafetySettings(allowNsfw) },
@@ -1057,7 +1242,7 @@ export const analyzeSentimentAndToneServer = async (params: {
 }) => {
   ensureApiKey();
   const { text, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Analyze sentiment and tone. Return JSON with overallSentiment (POSITIVE, NEGATIVE, NEUTRAL, MIXED), score (0-1), magnitude, and dominantTone.\n\n${text}`,
     config: { responseMimeType: 'application/json', safetySettings: getSafetySettings(allowNsfw) },
@@ -1071,7 +1256,7 @@ export const extractCodeSnippetsServer = async (params: {
 }) => {
   ensureApiKey();
   const { text, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Identify code snippets. Return JSON array with code, language, and explanation.\n\n${text}`,
     config: { responseMimeType: 'application/json', safetySettings: getSafetySettings(allowNsfw) },
@@ -1091,7 +1276,7 @@ export const generateContentFromPromptServer = async (params: {
 }): Promise<string> => {
   ensureApiKey();
   const { text, prompt, language, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Context: ${text}\n\nTask: ${prompt}\n\nOutput Language: ${language}`,
     config: { safetySettings: getSafetySettings(allowNsfw) },
@@ -1106,7 +1291,7 @@ export const extractKeyInsightsServer = async (params: {
 }) => {
   ensureApiKey();
   const { text, language, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Extract key insights. Return JSON array with title, summary, importance (HIGH/MEDIUM/LOW). Language: ${language}\n\n${text}`,
     config: { responseMimeType: 'application/json', safetySettings: getSafetySettings(allowNsfw) },
@@ -1126,7 +1311,7 @@ export const compareDocumentsServer = async (params: {
 }): Promise<string> => {
   ensureApiKey();
   const { text1, text2, language, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Compare these two documents. Highlight similarities, differences, and unique points. Language: ${language}.\n\nDoc 1:\n${text1}\n\nDoc 2:\n${text2}`,
     config: {
@@ -1146,7 +1331,7 @@ export const analyzeAndImproveEmailReplyServer = async (params: {
 }) => {
   ensureApiKey();
   const { draft, originalEmail, language, systemInstruction, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Original Email:\n${JSON.stringify(originalEmail)}\n\nDraft Reply:\n${draft}\n\nAnalyze the reply and provide an improved version in ${language}. Return JSON with originalReply, improvedReply, suggestions (array of strings).`,
     config: {
@@ -1164,7 +1349,7 @@ export const generateKnowledgeGraphServer = async (params: {
 }) => {
   ensureApiKey();
   const { text, allowNsfw } = params;
-  const response = await generateContentWithRetry(ai, {
+  const response = await generateContentWithRetry(getAi(), {
     model: 'gemini-4-hydrogen',
     contents: `Create a knowledge graph from this text. Return JSON with 'nodes' (id, label, type) and 'edges' (source, target, relationship).\n\n${text}`,
     config: { responseMimeType: 'application/json', safetySettings: getSafetySettings(allowNsfw) },
@@ -1191,7 +1376,7 @@ export const streamThinkingContentServer = async (params: {
   ensureApiKey();
   const { prompt, budget, allowNsfw } = params;
   const thinkingLevel = mapBudgetToThinkingLevel(budget);
-  return ai.models.generateContentStream({
+  return getAi().models.generateContentStream({
     model: 'gemini-4-hydrogen',
     contents: prompt,
     config: {
@@ -1220,7 +1405,7 @@ export const streamChatMessageServer = async (params: {
     })),
   ];
 
-  const chat = ai.chats.create({
+  const chat = getAi().chats.create({
     model: 'gemini-4-hydrogen',
     config: {
       systemInstruction: systemInstruction || undefined,
@@ -1240,7 +1425,7 @@ export const connectLiveSessionServer = (params: {
   onClose: (event: unknown) => void;
 }) => {
   ensureApiKey();
-  return liveAi.live.connect({
+  return getLiveAi().live.connect({
     model: 'gemini-4-live',
     callbacks: {
       onopen: params.onOpen,

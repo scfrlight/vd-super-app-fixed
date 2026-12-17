@@ -43,7 +43,7 @@ import {
   extractKeyInsights,
   compareDocuments,
 } from '../services/geminiService';
-import { ContentViewMode, SummaryType, SingleFileExtractionResult, CanvasItem, CustomVoice, PodcastStyleId, PodcastFidelityId } from '../types';
+import { ContentViewMode, SummaryType, SingleFileExtractionResult, CanvasItem, CustomVoice, PodcastStyleId, PodcastFidelityId, PodcastLanguage } from '../types';
 import { CanvasView } from './CanvasView';
 import { KnowledgeGraph } from './KnowledgeGraph';
 import { AnalyticsDashboard } from './AnalyticsDashboard';
@@ -73,6 +73,8 @@ interface ExtractionResultProps {
   onGeneratePodcastAudio?: () => void;
   isGeneratingScript?: boolean;
   isGeneratingAudio?: boolean;
+  podcastError?: string | null;
+  onClearPodcastError?: () => void;
   onTranslate?: (targetLanguage: Language) => void;
   isTranslating?: boolean;
   onToggleOriginal?: () => void;
@@ -86,8 +88,8 @@ interface ExtractionResultProps {
   host2Name: string;
   setHost1Name?: (name: string) => void;
   setHost2Name?: (name: string) => void;
-  podcastLanguage: Language;
-  onSetPodcastLanguage: (lang: Language) => void;
+  podcastLanguage: PodcastLanguage;
+  onSetPodcastLanguage: (lang: PodcastLanguage) => void;
   podcastStyle?: PodcastStyleId;
   onSetPodcastStyle?: (style: PodcastStyleId) => void;
   podcastFidelity?: PodcastFidelityId;
@@ -130,6 +132,8 @@ export const ExtractionResult: React.FC<ExtractionResultProps> = (props) => {
     onGeneratePodcastAudio,
     isGeneratingScript,
     isGeneratingAudio,
+    podcastError,
+    onClearPodcastError,
     onTranslate,
     isTranslating,
     onToggleOriginal,
@@ -984,7 +988,8 @@ export const ExtractionResult: React.FC<ExtractionResultProps> = (props) => {
                       <span className="truncate">Podcast Studio</span>
                     </h3>
                     <span className="text-[10px] font-mono text-[var(--text-subtle)] block truncate">
-                      {host1Name || 'Алекс'} &amp; {host2Name || 'София'} · {podcastLanguage}
+                      {host1Name || 'Алекс'} &amp; {host2Name || 'София'} ·{' '}
+                      {podcastLanguage === 'Bilingual' ? 'RU + EN' : podcastLanguage}
                     </span>
                   </div>
                 </div>
@@ -1047,11 +1052,19 @@ export const ExtractionResult: React.FC<ExtractionResultProps> = (props) => {
                 <StudioSelect
                   label={t.podcastLanguage}
                   value={podcastLanguage}
-                  onChange={(val) => onSetPodcastLanguage(val as Language)}
+                  onChange={(val) => onSetPodcastLanguage(val as PodcastLanguage)}
                   disabled={isGeneratingScript || isGeneratingAudio}
                   options={[
                     { value: 'English', label: 'English', subtitle: 'EN script & dialogue' },
                     { value: 'Russian', label: 'Russian', subtitle: 'Русский сценарий' },
+                    {
+                      value: 'Bilingual',
+                      label: language === 'Russian' ? 'Русский + English (Смешанный)' : 'RU + EN (Mixed Bilingual)',
+                      subtitle:
+                        language === 'Russian'
+                          ? 'Русские и английские слова на своих языках'
+                          : 'Russian & English voiced natively',
+                    },
                     { value: 'Slovak', label: 'Slovak', subtitle: 'Slovenský dialóg' },
                   ]}
                 />
@@ -1095,6 +1108,24 @@ export const ExtractionResult: React.FC<ExtractionResultProps> = (props) => {
                   }))}
                 />
               </div>
+
+              {podcastError && !isGeneratingAudio && !isGeneratingScript && (
+                <div className="px-3.5 py-2.5 rounded-[12px] bg-[var(--accent-mic-tint)] border border-[rgba(242,107,91,0.28)] text-[var(--accent-mic)] text-xs font-medium flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                    <span className="wrap-anywhere">{podcastError}</span>
+                  </div>
+                  {onClearPodcastError && (
+                    <button
+                      type="button"
+                      onClick={onClearPodcastError}
+                      className="p-1 hover:bg-[var(--bg-surface)] rounded-full flex-shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
 
               {isGeneratingAudio && (
                 <div className="p-3.5 rounded-[12px] bg-[var(--bg-raised)] border border-[var(--border-hairline)] space-y-2">

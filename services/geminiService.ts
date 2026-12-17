@@ -9,11 +9,13 @@ import {
   EmailReplyAnalysis,
   KnowledgeGraphData,
   Language,
+  PodcastLanguage,
   OcrRecognitionLanguage,
   PodcastStyleId,
   ImageDescriptionDepth,
   PodcastFidelityId,
 } from '../types';
+import { isPptxFile, parsePptxArrayBuffer } from '../utils/pptxParser';
 
 declare var mammoth: any;
 
@@ -111,9 +113,14 @@ export const fileToBase64 = (file: Blob): Promise<string> => {
 };
 
 export const base64ToUint8Array = async (base64: string): Promise<Uint8Array> => {
-  const res = await fetch(`data:application/octet-stream;base64,${base64}`);
-  const buffer = await res.arrayBuffer();
-  return new Uint8Array(buffer);
+  const clean = base64.replace(/\s+/g, '');
+  const binary = atob(clean);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 };
 
 const base64ToAudioObjectUrl = async (base64: string, mimeType: string = 'audio/wav'): Promise<string> => {
@@ -142,7 +149,9 @@ export const extractTextFromDocument = async (
   imageDescriptionDepth: ImageDescriptionDepth = 'normal'
 ): Promise<string> => {
   const isDocx = mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const isPptx = isPptxFile(mimeType);
   let docxHtml: string | undefined;
+  let pptxContent: string | undefined;
 
   if (isDocx) {
     if (typeof mammoth === 'undefined') {
@@ -152,11 +161,22 @@ export const extractTextFromDocument = async (
     const arrayBuffer = await res.arrayBuffer();
     const converted = await mammoth.convertToHtml({ arrayBuffer });
     docxHtml = converted.value;
+  } else if (isPptx) {
+    const bytes = await base64ToUint8Array(base64Data);
+    const parsed = await parsePptxArrayBuffer(bytes, {
+      ignoreHeadersFooters: settings.ignoreHeadersFooters ?? true,
+    });
+    pptxContent =
+      settings.outputFormat === 'text' ? parsed.formattedPlainText : parsed.formattedMarkdown;
+    if (!pptxContent.trim()) {
+      throw new Error('No readable text found in this PowerPoint presentation.');
+    }
   }
 
   const data = await postJson<{ text: string }>('/api/gemini/extract', {
-    base64Data: isDocx ? undefined : base64Data,
+    base64Data: isDocx || isPptx ? undefined : base64Data,
     docxHtml,
+    pptxContent,
     mimeType,
     settings,
     extractEmailFields,
@@ -169,7 +189,7 @@ export const extractTextFromDocument = async (
 
 export const generatePodcastScript = async (
   text: string,
-  targetLanguage: Language,
+  targetLanguage: PodcastLanguage,
   host1Name: string,
   host2Name: string,
   dialogueStyle: PodcastStyleId = 'standard',
@@ -194,7 +214,8 @@ export const generatePodcastAudio = async (
   host2Voice: string,
   host1Name: string,
   host2Name: string,
-  dialogueStyle: PodcastStyleId = 'standard'
+  dialogueStyle: PodcastStyleId = 'standard',
+  podcastLanguage: PodcastLanguage = 'English'
 ): Promise<string> => {
   const data = await postJson<{ audioBase64: string; mimeType: string }>('/api/gemini/podcast-audio', {
     script,
@@ -203,6 +224,7 @@ export const generatePodcastAudio = async (
     host1Name,
     host2Name,
     dialogueStyle,
+    podcastLanguage,
   });
   return base64ToAudioObjectUrl(data.audioBase64, data.mimeType || 'audio/wav');
 };

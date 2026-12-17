@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion } from 'motion/react';
-import { AppStatus, FileData, InputTab, OcrSettings, SingleFileExtractionResult, OcrRecognitionLanguage, CustomVoice, PodcastStyleId, PodcastFidelityId, ImageDescriptionDepth, ContentViewMode } from './types';
+import { AppStatus, FileData, InputTab, OcrSettings, SingleFileExtractionResult, OcrRecognitionLanguage, CustomVoice, PodcastStyleId, PodcastFidelityId, ImageDescriptionDepth, ContentViewMode, PodcastLanguage } from './types';
+import { PPTX_MIME_TYPE } from './utils/pptxParser';
 import { fileToBase64, extractTextFromDocument, generatePodcastScript, generatePodcastAudio, translateText, generateSpeech, setSafetyMode } from './services/geminiService';
 import { FileUploader } from './components/FileUploader';
 import { UploadedFileCard } from './components/UploadedFileCard';
@@ -79,11 +80,12 @@ export default function App() {
 
   const [isGeneratingScript, setIsGeneratingScript] = useState(false);
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
+  const [podcastError, setPodcastError] = useState<string | null>(null);
   const [host1Voice, setHost1Voice] = useState('Fenrir');
   const [host2Voice, setHost2Voice] = useState('Kore');
   const [host1Name, setHost1Name] = useState('Алекс');
   const [host2Name, setHost2Name] = useState('София');
-  const [podcastLanguage, setPodcastLanguage] = useState<Language>('English');
+  const [podcastLanguage, setPodcastLanguage] = useState<PodcastLanguage>('English');
   const [podcastStyle, setPodcastStyle] = useState<PodcastStyleId>('standard');
   const [podcastFidelity, setPodcastFidelity] = useState<PodcastFidelityId>('balanced');
   const [customVoices, setCustomVoices] = useState<CustomVoice[]>([]);
@@ -206,10 +208,11 @@ export default function App() {
   };
 
   const inferMimeType = (file: File): string => {
-    const raw = (file.type || '').toLowerCase();
-    if (raw === 'image/jpg') return 'image/jpeg';
-    if (raw) return raw;
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    const raw = (file.type || '').toLowerCase();
+    if (ext === 'pptx') return PPTX_MIME_TYPE;
+    if (raw === 'image/jpg') return 'image/jpeg';
+    if (raw && raw !== 'application/octet-stream') return raw;
     const map: Record<string, string> = {
       jpg: 'image/jpeg',
       jpeg: 'image/jpeg',
@@ -222,6 +225,7 @@ export default function App() {
       pdf: 'application/pdf',
       txt: 'text/plain',
       docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      pptx: PPTX_MIME_TYPE,
     };
     return map[ext] || 'application/octet-stream';
   };
@@ -452,6 +456,7 @@ export default function App() {
   const handleGeneratePodcastScript = async (styleOverride?: PodcastStyleId, fidelityOverride?: PodcastFidelityId) => {
     if (!currentResult?.text) return;
     setIsGeneratingScript(true);
+    setPodcastError(null);
     try {
       const styleToUse = styleOverride || podcastStyle;
       const fidelityToUse = fidelityOverride || podcastFidelity;
@@ -467,7 +472,9 @@ export default function App() {
       addToast('success', 'Script Generated');
     } catch (e) {
       console.error(e);
-      addToast('error', 'Script Generation Failed');
+      const msg = (e as any)?.message || 'Script Generation Failed';
+      setPodcastError(msg);
+      addToast('error', msg);
     } finally {
       setIsGeneratingScript(false);
     }
@@ -476,6 +483,7 @@ export default function App() {
   const handleGeneratePodcastAudio = async () => {
     if (!currentResult?.podcastScript) return;
     setIsGeneratingAudio(true);
+    setPodcastError(null);
     try {
       const url = await generatePodcastAudio(
         currentResult.podcastScript,
@@ -483,13 +491,16 @@ export default function App() {
         host2Voice,
         effectiveHost1Name,
         effectiveHost2Name,
-        podcastStyle
+        podcastStyle,
+        podcastLanguage
       );
       handleUpdateResult(activeResultIndex, { audioUrl: url });
       addToast('success', 'Audio Generated');
     } catch (e) {
       console.error(e);
-      addToast('error', 'Audio Generation Failed');
+      const msg = (e as any)?.message || 'Audio Generation Failed';
+      setPodcastError(msg);
+      addToast('error', msg);
     } finally {
       setIsGeneratingAudio(false);
     }
@@ -516,7 +527,13 @@ export default function App() {
     const textToSpeak = isShowingTranslated && currentResult.translatedText ? currentResult.translatedText : currentResult.text;
     if (!textToSpeak) return;
 
-    const languageHint = isShowingTranslated ? translatedLanguage : interfaceLanguage;
+    const hasCyrillic = /[а-яА-ЯёЁ]/.test(textToSpeak);
+    const hasLatin = /[a-zA-Z]{2,}/.test(textToSpeak);
+    const languageHint = isShowingTranslated
+      ? translatedLanguage
+      : hasCyrillic && hasLatin
+      ? 'Bilingual'
+      : interfaceLanguage;
 
     setIsGeneratingTts(true);
     try {
@@ -718,7 +735,7 @@ export default function App() {
               ref={addFileInputRef}
               type="file"
               className="hidden"
-              accept="image/*,.pdf,.txt,.docx,.heic,.heif"
+              accept="image/*,.pdf,.txt,.docx,.pptx,.heic,.heif,application/vnd.openxmlformats-officedocument.presentationml.presentation"
               multiple
               onClick={(e) => e.stopPropagation()}
               onChange={(e) => {
@@ -850,6 +867,8 @@ export default function App() {
       onGeneratePodcastAudio={handleGeneratePodcastAudio}
       isGeneratingScript={isGeneratingScript}
       isGeneratingAudio={isGeneratingAudio}
+      podcastError={podcastError}
+      onClearPodcastError={() => setPodcastError(null)}
       language={interfaceLanguage}
       host1Voice={host1Voice}
       host2Voice={host2Voice}
@@ -1834,7 +1853,25 @@ export default function App() {
                   language={interfaceLanguage}
                 />
               ) : (
-                <div className="h-full flex-1 overflow-y-auto custom-scrollbar p-5 md:p-8 flex flex-col items-center">
+                <div
+                  className="h-full flex-1 overflow-y-auto custom-scrollbar p-5 md:p-8 flex flex-col items-center"
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsMainDragging(true);
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.currentTarget === e.target) {
+                      setIsMainDragging(false);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsMainDragging(false);
+                    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                      handleFileSelect(Array.from(e.dataTransfer.files));
+                    }
+                  }}
+                >
                   <div className="my-auto w-full max-w-[540px] flex flex-col items-center gap-5">
                   <div
                     onDragOver={(e) => {
@@ -1847,6 +1884,7 @@ export default function App() {
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
+                      e.stopPropagation();
                       setIsMainDragging(false);
                       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
                         handleFileSelect(Array.from(e.dataTransfer.files));
@@ -1908,7 +1946,7 @@ export default function App() {
                       ref={mainDropInputRef}
                       type="file"
                       className="hidden"
-                      accept="image/*,.pdf,.txt,.docx,.heic,.heif"
+                      accept="image/*,.pdf,.txt,.docx,.pptx,.heic,.heif,application/vnd.openxmlformats-officedocument.presentationml.presentation"
                       multiple
                       onClick={(e) => e.stopPropagation()}
                       onChange={(e) => {

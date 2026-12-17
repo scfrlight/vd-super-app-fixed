@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { File as FileIcon, X, ImageIcon, FileText, FileType2, ZoomIn, ZoomOut, ChevronLeft, ChevronRight, Loader2, AlertCircle } from './Icons';
+import { File as FileIcon, X, ImageIcon, FileText, FileType2, Layers, ZoomIn, ZoomOut, ChevronLeft, ChevronRight, Loader2, AlertCircle } from './Icons';
 import { FileData } from '../types';
 import { translations, Language } from '../utils/translations';
+import { isPptxFile, parsePptxArrayBuffer, PptxSlide } from '../utils/pptxParser';
 
 declare var mammoth: any;
 
@@ -24,6 +25,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 }) => {
   const [textContent, setTextContent] = useState<string | null>(null);
   const [htmlContent, setHtmlContent] = useState<string | null>(null);
+  const [pptxSlides, setPptxSlides] = useState<PptxSlide[] | null>(null);
   const [zoom, setZoom] = useState(1);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +35,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   useEffect(() => {
     setTextContent(null);
     setHtmlContent(null);
+    setPptxSlides(null);
     setError(null);
     setZoom(1);
     setIsLoading(false);
@@ -78,6 +81,26 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           setIsLoading(false);
         };
         reader.readAsArrayBuffer(file);
+      } else if (isPptxFile(file)) {
+        setIsLoading(true);
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const arrayBuffer = e.target?.result as ArrayBuffer;
+          parsePptxArrayBuffer(arrayBuffer, { ignoreHeadersFooters: false })
+            .then((parsed) => {
+              setPptxSlides(parsed.slides);
+              setIsLoading(false);
+            })
+            .catch(() => {
+              setError('Error generating preview for PowerPoint presentation.');
+              setIsLoading(false);
+            });
+        };
+        reader.onerror = () => {
+          setError('Failed to read PPTX file.');
+          setIsLoading(false);
+        };
+        reader.readAsArrayBuffer(file);
       }
     }
   }, [fileData]);
@@ -102,11 +125,13 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const isImage = file.type.startsWith('image/');
   const isTxt = file.type === 'text/plain';
   const isDocx = file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const isPptx = isPptxFile(file);
 
   let IconComponent = FileIcon;
   if (isImage) IconComponent = ImageIcon;
   else if (isPdf || isTxt) IconComponent = FileText;
   else if (isDocx) IconComponent = FileType2;
+  else if (isPptx) IconComponent = Layers;
 
   const sizeFormatted =
     file.size < 1024 * 1024
@@ -221,7 +246,88 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
                 <div dangerouslySetInnerHTML={{ __html: htmlContent }} />
               </div>
             )}
-            {!isPdf && !isImage && !isTxt && !isDocx && (
+            {isPptx && pptxSlides && (
+              <div
+                className="w-full max-w-[780px] h-full overflow-auto space-y-4 pr-1 custom-scrollbar"
+                style={{ zoom }}
+              >
+                {pptxSlides.length === 0 ? (
+                  <div className="bg-[var(--bg-surface)] p-6 rounded-[14px] border border-[var(--border-hairline)] text-center text-sm text-[var(--text-muted)]">
+                    {language === 'Russian'
+                      ? 'В этой презентации не найден текст на слайдах.'
+                      : 'No slide text found in this presentation.'}
+                  </div>
+                ) : (
+                  pptxSlides.map((slide) => (
+                    <div
+                      key={slide.slideNumber}
+                      className="bg-[var(--bg-surface)] p-5 sm:p-6 rounded-[14px] border border-[var(--border-hairline)] shadow-[var(--shadow-card)] space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)]">
+                        <span className="text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-[var(--accent-files-tint)] text-[var(--accent-files)] font-semibold">
+                          {language === 'Russian' ? `Слайд ${slide.slideNumber}` : `Slide ${slide.slideNumber}`}
+                        </span>
+                      </div>
+                      {slide.title && (
+                        <h3 className="font-display text-base sm:text-lg font-semibold text-[var(--text-primary)] wrap-anywhere">
+                          {slide.title}
+                        </h3>
+                      )}
+                      {slide.subtitle && (
+                        <p className="text-sm font-medium text-[var(--text-muted)] wrap-anywhere">
+                          {slide.subtitle}
+                        </p>
+                      )}
+                      {slide.bodyLines.length > 0 && (
+                        <div className="space-y-1.5 text-sm text-[var(--text-primary)] leading-relaxed">
+                          {slide.bodyLines.map((line, lineIdx) => (
+                            <div
+                              key={lineIdx}
+                              className="flex items-start gap-2 wrap-anywhere"
+                              style={{ paddingLeft: `${Math.min(4, line.level) * 16}px` }}
+                            >
+                              {(line.isBullet || line.level > 0) && (
+                                <span className="text-[var(--accent-files)] mt-1.5 w-1.5 h-1.5 rounded-full bg-current flex-shrink-0" />
+                              )}
+                              <span>{line.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {slide.tables.map((tbl, tIdx) => (
+                        <div key={tIdx} className="overflow-x-auto rounded-[10px] border border-[var(--border-hairline)]">
+                          <table className="w-full text-left text-xs border-collapse">
+                            <tbody>
+                              {tbl.rows.map((row, rIdx) => (
+                                <tr
+                                  key={rIdx}
+                                  className={rIdx === 0 ? 'bg-[var(--bg-raised)] font-semibold' : 'border-t border-[var(--border-hairline)]'}
+                                >
+                                  {row.map((cell, cIdx) => (
+                                    <td key={cIdx} className="px-3 py-2 text-[var(--text-primary)] align-top wrap-anywhere">
+                                      {cell}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ))}
+                      {slide.notes && (
+                        <div className="p-3 rounded-[10px] bg-[var(--bg-raised)] border border-[var(--border-hairline)] text-xs text-[var(--text-muted)] whitespace-pre-wrap wrap-anywhere">
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {language === 'Russian' ? 'Заметки докладчика: ' : 'Speaker notes: '}
+                          </span>
+                          {slide.notes}
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+            {!isPdf && !isImage && !isTxt && !isDocx && !isPptx && (
               <div className="text-[var(--text-subtle)] text-sm">Формат предпросмотра не поддерживается</div>
             )}
           </>

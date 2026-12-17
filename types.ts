@@ -2,6 +2,7 @@
 
 // @google/genai Coding Guideline: Export Language type
 export type Language = 'English' | 'Russian' | 'Slovak';
+export type PodcastLanguage = Language | 'Bilingual';
 
 export enum AppStatus {
   IDLE = 'IDLE',
