@@ -21,11 +21,12 @@ export type PodcastStyleId =
   | 'reproachful'
   | 'hardcore'
   | 'slang'
-  | 'explicit';
+  | 'explicit'
+  | 'training';
 
 export type ImageDescriptionDepth = 'short' | 'normal' | 'detailed';
 
-export type PodcastFidelityId = 'exact' | 'close' | 'balanced' | 'free';
+export type PodcastFidelityId = 'exact' | 'close' | 'balanced' | 'free' | 'training';
 
 export interface ExtractionResult {
   text: string;
@@ -56,6 +57,7 @@ export interface OcrSettings {
   language: OcrRecognitionLanguage;
   outputFormat: 'markdown' | 'text';
   ignoreHeadersFooters: boolean;
+  trainingMode?: boolean;
   style: TranscriptionStyle;
   tone: TranscriptionTone;
   length: TranscriptionLength;

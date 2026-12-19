@@ -9,6 +9,7 @@ import {
   Scale,
   Hash,
   AlertTriangle,
+  GraduationCap,
 } from './Icons';
 import { PodcastStyleId } from '../types';
 import { PODCAST_STYLES, getPodcastStyleById } from '../utils/podcastStyles';
@@ -43,6 +44,8 @@ const renderStyleIcon = (id: PodcastStyleId, isActive: boolean) => {
       return <Hash className={cls} />;
     case 'explicit':
       return <AlertTriangle className={cls} />;
+    case 'training':
+      return <GraduationCap className={cls} />;
     case 'standard':
     default:
       return <MessageSquareQuote className={cls} />;
@@ -181,7 +184,7 @@ export const PodcastStyleDropdown: React.FC<PodcastStyleDropdownProps> = ({
           isOpen={isOpen}
           onClose={() => setIsOpen(false)}
           title="Стиль диалога"
-          subtitle="7 тональностей"
+          subtitle={`${PODCAST_STYLES.length} тональностей`}
         >
           {renderOptions()}
         </BottomSheet>
@@ -197,7 +200,7 @@ export const PodcastStyleDropdown: React.FC<PodcastStyleDropdownProps> = ({
                 Стиль диалога
               </span>
               <span className="studio-label">
-                7 тональностей
+                {`${PODCAST_STYLES.length} тональностей`}
               </span>
             </div>
             {renderOptions()}

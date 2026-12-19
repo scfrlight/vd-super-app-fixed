@@ -41,6 +41,14 @@ export const PODCAST_FIDELITY_OPTIONS: PodcastFidelityOption[] = [
     fidelityDirective:
       'FIDELITY LEVEL — FREE IMPROVISATION ("Свободная импровизация"): Use the source text as a creative springboard! Riff freely, debate, crack jokes, share wild associations and hypothetical scenarios while still touching on the main subjects of the source. Clearly frame any invented tangent or exaggeration as a joke or personal take rather than a fact from the source.',
   },
+  {
+    id: 'training',
+    title: 'Режим обучения',
+    subtitle: 'Строго по тексту: разбор, повторение и закрепление',
+    tooltip: 'Инструктор и курсант разбирают материал строго по тексту без воды, проговаривают ключевые термины и цифры по несколько раз и проверяют запоминание',
+    fidelityDirective:
+      'FIDELITY LEVEL — TRAINING & MEMORIZATION MODE ("Режим обучения"): Stick 100% strictly to the source facts, rules, numbers, terms, and procedures—ZERO invented facts, ZERO empty chit-chat, ZERO off-topic tangents. Act as Instructor + Trainee walking methodically through the material so the listener memorizes every critical point: (1) explain each rule/concept clearly, (2) verbally repeat exact terms, numbers, limits, and checklists 2–3 times across turns ("Повторим ещё раз...", "Зафиксируем..."), (3) conduct brief oral recall check-ins where the Instructor asks a quick question from the text and the Trainee answers concisely, and (4) close with a structured final recap of the main rules.',
+  },
 ];
 
 export const getPodcastFidelityById = (id?: PodcastFidelityId | string): PodcastFidelityOption => {

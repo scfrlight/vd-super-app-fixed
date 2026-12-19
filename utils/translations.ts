@@ -21,6 +21,9 @@ export interface TranslationContent {
   aiPowered: string;
   smartDescription: string;
   smartDescriptionDesc: string;
+  trainingMode: string;
+  trainingModeDesc: string;
+  extractTraining: string;
 
   micTitle: string;
   micDesc: string;
@@ -319,6 +322,9 @@ const english: TranslationContent = {
     aiPowered: "AI-Powered",
     smartDescription: "Smart Image Description",
     smartDescriptionDesc: "Get a detailed AI description of the image content instead of just raw text.",
+    trainingMode: "Training Mode",
+    trainingModeDesc: "Structure extracted material for memorization & guided podcast training.",
+    extractTraining: "Extract (Training Mode)",
 
     // Mic
     micTitle: "Audio Input",
@@ -681,6 +687,9 @@ export const translations: Record<Language, TranslationContent> = {
     aiPowered: "На базе ИИ",
     smartDescription: "Умное описание изображения",
     smartDescriptionDesc: "Получите подробное описание содержимого изображения от ИИ вместо обычного текста.",
+    trainingMode: "Режим обучения",
+    trainingModeDesc: "Структурировать материал для запоминания и обучающего подкаста.",
+    extractTraining: "Извлечь (Режим обучения)",
     micTitle: "Голосовой ввод",
     micDesc: "Запишите свой голос для генерации текста, перевода или создания подкаста.",
     startRecord: "Начать запись",
@@ -948,6 +957,9 @@ export const translations: Record<Language, TranslationContent> = {
     aiPowered: "Poháňané AI",
     smartDescription: "Inteligentný popis obrázka",
     smartDescriptionDesc: "Získajte podrobný popis obsahu obrázka od AI namiesto len surového textu.",
+    trainingMode: "Tréningový režim",
+    trainingModeDesc: "Štruktúrovať materiál na zapamätanie a tréningový podcast.",
+    extractTraining: "Extrahovať (Tréning)",
     micTitle: "Audio vstup",
     micDesc: "Nahrajte svoj hlas na generovanie textu pre prepis, preklad alebo vytvorenie podcastu.",
     startRecord: "Začať nahrávanie",

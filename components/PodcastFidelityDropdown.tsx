@@ -6,6 +6,7 @@ import {
   ListChecks,
   Scale,
   Compass,
+  GraduationCap,
 } from './Icons';
 import { PodcastFidelityId } from '../types';
 import { PODCAST_FIDELITY_OPTIONS, getPodcastFidelityById } from '../utils/podcastFidelity';
@@ -32,6 +33,8 @@ const renderFidelityIcon = (id: PodcastFidelityId, isActive: boolean) => {
       return <ListChecks className={cls} />;
     case 'free':
       return <Compass className={cls} />;
+    case 'training':
+      return <GraduationCap className={cls} />;
     case 'balanced':
     default:
       return <Scale className={cls} />;
@@ -172,7 +175,7 @@ export const PodcastFidelityDropdown: React.FC<PodcastFidelityDropdownProps> = (
           isOpen={isOpen}
           onClose={() => setIsOpen(false)}
           title="Верность тексту"
-          subtitle="4 режима"
+          subtitle={`${PODCAST_FIDELITY_OPTIONS.length} режимов`}
         >
           {renderOptions()}
         </BottomSheet>
@@ -188,7 +191,7 @@ export const PodcastFidelityDropdown: React.FC<PodcastFidelityDropdownProps> = (
                 Верность тексту
               </span>
               <span className="studio-label">
-                4 режима
+                {`${PODCAST_FIDELITY_OPTIONS.length} режимов`}
               </span>
             </div>
             {renderOptions()}

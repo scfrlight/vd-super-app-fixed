@@ -29,6 +29,7 @@ const getClient = (apiVersion?: string): GoogleGenAI => {
     apiKey,
     ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
+      timeout: 15 * 60 * 1000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -219,6 +220,7 @@ export const extractTextFromDocumentServer = async (params: {
   const effectiveLanguage = !settings.language || settings.language === 'Auto' ? uiLanguage : settings.language;
   const outputFormat = settings.outputFormat || 'markdown';
   const ignoreHeadersFooters = settings.ignoreHeadersFooters ?? true;
+  const isTrainingMode = Boolean(settings.trainingMode);
 
   const langInstruction = `Output language: ${effectiveLanguage}.`;
   const formatInstruction =
@@ -241,6 +243,18 @@ export const extractTextFromDocumentServer = async (params: {
   ].filter(Boolean);
   const smartConfig = smartParts.length > 0 ? `Smart transcription parameters: ${smartParts.join('; ')}.` : '';
 
+  const trainingDirective = isTrainingMode
+    ? `TRAINING & MEMORIZATION MODE (ACTIVE):
+Transform and organize ALL content from this source strictly as a structured study & training guide in ${effectiveLanguage} (preserve specialized technical/industry acronyms, codes, or English terms verbatim where they appear in the source).
+Rules:
+1. 100% factual fidelity: Keep EVERY rule, number, limit, threshold, exception, table, and procedure from the source—do NOT invent or extrapolate facts.
+2. Structure clearly for learning & memorization:
+   - Use clear numbered topic sections matching the source.
+   - Include "Key Terms & Definitions" (exact, concise definitions).
+   - Include "Rules, Limits & Step-by-Step Procedures" (numbered checklists, bolded critical figures/limits/warnings).
+   - End with "Memorization Drills & Self-Check Q&A" (concise question-and-answer pairs covering the core rules and numbers strictly from this material so the user can drill and memorize them).`
+    : '';
+
   let resolvedPptxContent = (pptxContent || '').trim();
   if (isPptx && !resolvedPptxContent && base64Data) {
     const parsed = await parsePptxArrayBuffer(Buffer.from(base64Data, 'base64'), {
@@ -254,17 +268,19 @@ export const extractTextFromDocumentServer = async (params: {
       throw new Error('No readable text found in this PowerPoint presentation.');
     }
     const hasExplicitTargetLanguage = Boolean(settings.language && settings.language !== 'Auto');
-    // Preserve exact bilingual/original slide layout deterministically unless smart transformation or forced target language is requested
-    if (smartParts.length === 0 && !hasExplicitTargetLanguage) {
+    // Preserve exact bilingual/original slide layout deterministically unless smart transformation, training mode, or forced target language is requested
+    if (!isTrainingMode && smartParts.length === 0 && !hasExplicitTargetLanguage) {
       return resolvedPptxContent;
     }
   }
 
   ensureApiKey();
 
-  let userPrompt = `Extract content from this file. ${langInstruction} ${formatInstruction} ${cleanInstruction} ${advancedDocInstruction} ${smartConfig}`.trim();
+  let userPrompt = `Extract content from this file. ${langInstruction} ${formatInstruction} ${cleanInstruction} ${advancedDocInstruction} ${smartConfig} ${trainingDirective}`.trim();
 
-  if (isImage && smartDescriptionFlag) {
+  if (isImage && trainingDirective && !extractEmailFields) {
+    userPrompt = `Extract all visible text, diagrams, labels, tables, and visual details from this image accurately, then structure the output for training and memorization.\n\n${langInstruction} ${formatInstruction} ${smartConfig}\n\n${trainingDirective}`.trim();
+  } else if (isImage && smartDescriptionFlag) {
     const styleSuffix = smartConfig ? ` Apply these additional preferences where appropriate: ${smartConfig}` : '';
     if (imageDescriptionDepth === 'short') {
       userPrompt = `Describe this image thoroughly in ${effectiveLanguage}, targeting 480 to 600 words (enough for 2.5 to 3 full minutes of spoken audio). Write in smooth, engaging, uninterrupted prose across 4 to 5 well-developed paragraphs covering: (1) overall composition and primary subject, (2) clothing, posture, expressions, and immediate objects, (3) background setting and environment, and (4) lighting, colors, mood, and final visual impression. Do not rush or make it too brief—aim for ~520 words.${styleSuffix}`;
@@ -289,7 +305,11 @@ export const extractTextFromDocumentServer = async (params: {
       role: 'user',
       parts: [
         {
-          text: `Refine and format this extracted PowerPoint slide-by-slide content cleanly. Keep slide numbering, headings, bullet hierarchy, Markdown tables, and speaker notes well-structured. ${pptxLanguageRule} ${formatInstruction} ${smartConfig}`.trim(),
+          text: `${
+            isTrainingMode
+              ? `Convert this PowerPoint presentation into a structured Training & Memorization Guide. Keep all slide facts, tables, terms, numbers, and speaker notes accurate. ${pptxLanguageRule} ${formatInstruction} ${smartConfig} ${trainingDirective}`
+              : `Refine and format this extracted PowerPoint slide-by-slide content cleanly. Keep slide numbering, headings, bullet hierarchy, Markdown tables, and speaker notes well-structured. ${pptxLanguageRule} ${formatInstruction} ${smartConfig}`
+          }`.trim(),
         },
         { text: resolvedPptxContent },
       ],
@@ -301,7 +321,7 @@ export const extractTextFromDocumentServer = async (params: {
     contents = {
       role: 'user',
       parts: [
-        { text: `Analyze this HTML content and extract the main text. ${langInstruction} ${formatInstruction} ${cleanInstruction} ${smartConfig}`.trim() },
+        { text: `Analyze this HTML content and extract the main text. ${langInstruction} ${formatInstruction} ${cleanInstruction} ${smartConfig} ${trainingDirective}`.trim() },
         { text: docxHtml },
       ],
     };
@@ -332,7 +352,7 @@ export const extractTextFromDocumentServer = async (params: {
     contents,
     config: {
       safetySettings: getSafetySettings(allowNsfw),
-      ...((isImage && smartDescriptionFlag) || isPptx
+      ...((isImage && smartDescriptionFlag) || isPptx || isTrainingMode
         ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
         : {}),
     },
@@ -470,7 +490,7 @@ export const generatePodcastScriptServer = async (params: {
   const safeText = text.length > 800000 ? text.substring(0, 800000) + '...[truncated]' : text;
   const stylePreset = getPodcastStyleById(dialogueStyle);
   const fidelityPreset = getPodcastFidelityById(fidelity);
-  const chunks = splitSourceIntoChunks(safeText, 2400);
+  const chunks = splitSourceIntoChunks(safeText, 4800);
   const countWordsLocal = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
   const sourceWords = countWordsLocal(safeText);
   const targetTotalWords =
@@ -485,12 +505,33 @@ export const generatePodcastScriptServer = async (params: {
   const perChunkTargetWords = Math.max(260, Math.round(targetTotalWords / chunks.length));
 
   const isBilingual = targetLanguage === 'Bilingual';
+  const isTrainingMode = fidelity === 'training' || dialogueStyle === 'training';
   const languageLabelForPrompt = isBilingual
     ? 'mixed Russian and English (RU + EN bilingual)'
     : targetLanguage;
 
   let openingRule = '';
-  if (targetLanguage === 'Russian') {
+  if (isTrainingMode) {
+    if (targetLanguage === 'Russian') {
+      openingRule = `MANDATORY TRAINING SESSION OPENING (FIRST CHUNK ONLY):
+- Line 1 (${host1Name} — Instructor): Begin directly with a clear, focused training opening (e.g., "Привет, ${host2Name}! Начинаем обучающий разбор материала. Сегодня без лишней воды разберём ключевые правила, проговорим важные детали по несколько раз и закрепим всё на практике.").
+- Line 2 (${host2Name} — Trainee): Respond ready to learn ("Привет, ${host1Name}! Отлично, я готов запоминать. Давай по порядку, шаг за шагом.").
+- CRITICAL AFTER LINE 2: Keep everything focused and natural without repeatedly calling each other by name.`;
+    } else if (isBilingual) {
+      openingRule = `MANDATORY TRAINING SESSION OPENING (FIRST CHUNK ONLY):
+- Line 1 (${host1Name} — Instructor): Begin with a focused bilingual training opening ("Привет, ${host2Name}! Начинаем обучающий разбор материала — ключевые термины проговариваем и на русском, и в оригинале на английском, чтобы всё чётко запомнилось.").
+- Line 2 (${host2Name} — Trainee): Respond ready ("Привет, ${host1Name}! Готов, давай разбирать шаг за шагом и сразу закреплять.").
+- CRITICAL AFTER LINE 2: Keep everything focused and natural without repeatedly calling each other by name.`;
+    } else if (targetLanguage === 'Slovak') {
+      openingRule = `MANDATORY TRAINING SESSION OPENING (FIRST CHUNK ONLY):
+- Line 1 (${host1Name} — Instructor): Begin directly ("Ahoj, ${host2Name}! Začíname dnešný tréningový blok. Prejdeme si materiál krok za krokom, zopakujeme kľúčové pojmy a všetko si upevníme.").
+- Line 2 (${host2Name} — Trainee): Respond ready ("Ahoj, ${host1Name}! Som pripravený, poďme na to postupne.").`;
+    } else {
+      openingRule = `MANDATORY TRAINING SESSION OPENING (FIRST CHUNK ONLY):
+- Line 1 (${host1Name} — Instructor): Begin directly ("Hi ${host2Name}! Let's start today's focused training session. No fluff—we'll break down every rule step by step, repeat the key figures and terms, and lock them into memory.").
+- Line 2 (${host2Name} — Trainee): Respond ready ("Hi ${host1Name}! Ready to learn—let's go through it point by point.").`;
+    }
+  } else if (targetLanguage === 'Russian') {
     openingRule = `MANDATORY PERSONALIZED GREETING & OPENING (FIRST CHUNK ONLY):
 - Line 1 (${host1Name}): MUST begin word-for-word with "Всем привет, мы на подкасте, сегодня поболтаем!", greet ${host2Name} directly by name (e.g., "Привет, ${host2Name}!"), and transition smoothly in first person ("Мы сегодня здесь, и мы обсуждаем вот это фото..." or "вот эту картинку..." / this topic) in the "${stylePreset.title}" vibe.
 - Line 2 (${host2Name}): MUST greet ${host1Name} back by name (e.g., "Привет, ${host1Name}!" / "Салют, ${host1Name}!") and react immediately in first person ("Я...", "Мы...") in the "${stylePreset.title}" tone.
@@ -521,23 +562,41 @@ export const generatePodcastScriptServer = async (params: {
 - Leave clean spaces around English words inside Russian sentences and do NOT wrap abbreviations or translations in parentheses or brackets.`
     : `6. Output EXCLUSIVELY in ${targetLanguage}.`;
 
-  const personaSystemInstruction = [
-    `You are an expert first-person dialogue & podcast scriptwriter.`,
-    `INDEPENDENT DIALOGUE PARAMETERS:`,
-    `- Tone & Vocabulary Style ("Стиль диалога"): "${stylePreset.title}" (${stylePreset.subtitle}). ${stylePreset.personaDirective}`,
-    `- Text Fidelity ("Верность тексту"): "${fidelityPreset.title}" (${fidelityPreset.subtitle}). ${fidelityPreset.fidelityDirective}`,
-    `CRITICAL CONVERSATIONAL RULES FOR ALL MODES:`,
-    `1. NATURAL CONVERSATIONAL RHYTHM: Never sound dry, like a textbook, or like a report. Use lively interruptions, questions between hosts, emotional reactions, smooth transitions, rhetorical questions, humor, and storytelling.`,
-    `2. NO COMPRESSION OR SKIPPING: Do NOT compress or abbreviate the source material. Unpack every nuance through natural back-and-forth turns, reactions, examples, and commentary so the dialogue hits the full target word count.`,
-    `3. FACTUAL INTEGRITY: Keep real facts from the source accurate; clearly frame any invented tangent, comparison, or exaggeration as an opinion or joke, never as a fact from the source.`,
-    `4. STRICTLY FIRST-PERSON ("от первого лица"): Both speakers talk directly as "я / мы" (or "I / we"). Never narrate in the third person ("${host1Name} говорит...", etc.).`,
-    `5. NO STAGE DIRECTIONS OR REPEATED NAMES: Never put parentheses, brackets, or asterisks like "(смеётся)" or "[пауза]" because TTS reads everything aloud. After the initial greeting in Lines 1–2, do NOT call each other by name repeatedly inside spoken lines.`,
-    languageRule,
-    `7. REQUIRED FORMAT: Strictly one turn per line using "${host1Name}: [spoken dialogue]" or "${host2Name}: [spoken dialogue]" with no extra headings or markdown.`,
-    systemInstruction?.trim() || '',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const personaSystemInstruction = isTrainingMode
+    ? [
+        `You are an expert technical & maritime training scriptwriter designing audio lessons for active memorization.`,
+        `TRAINING PARAMETERS:`,
+        `- Roles: ${host1Name} is the experienced Instructor/Trainer; ${host2Name} is the attentive Trainee/Co-host learning the material.`,
+        `- Tone & Fidelity: "${stylePreset.title}" + "${fidelityPreset.title}".`,
+        `CRITICAL TRAINING & MEMORIZATION RULES:`,
+        `1. STRICTLY ON-TOPIC ("БЕЗ ВОДЫ И БОЛТОВНИ"): Zero empty small talk, zero unrelated stories, zero filler banter. Every single sentence must teach, clarify, repeat, or test a real fact from the source.`,
+        `2. 100% FACTUAL ACCURACY: Stick strictly to the rules, procedures, terms, numbers, limits, and checklists in the source material. Never invent rules or numbers.`,
+        `3. ACTIVE REPETITION FOR MEMORY: Teach one concept/step at a time using a 3-step memory loop: (a) ${host1Name} explains the rule/term clearly and states exact numbers/steps; (b) ${host2Name} repeats the key rule/steps/numbers back aloud in clear wording to reinforce memory ("То есть, повторяю для себя: ..."); (c) ${host1Name} confirms and repeats the exact core takeaway one more time ("Верно. Зафиксируем ещё раз: ...").`,
+        `4. ORAL RECALL CHECKS: Every 2–3 concepts, ${host1Name} asks a short check question ("Быстрая проверка: что делаем первым, если...?") and ${host2Name} answers crisply before moving on. In the final part, end with a concise "Финальное закрепление" recapping all critical rules and numbers.`,
+        `5. CLEAR SPOKEN PACING & NO STAGE DIRECTIONS: Write clear, measured sentences suitable for steady medium-paced listening. Never use parentheses, brackets, or asterisks like "(пауза)" because TTS reads everything aloud. Keep first-person dialogue without repeating names after Lines 1–2.`,
+        languageRule,
+        `7. REQUIRED FORMAT: Strictly one turn per line using "${host1Name}: [spoken dialogue]" or "${host2Name}: [spoken dialogue]" with no extra headings or markdown.`,
+        systemInstruction?.trim() || '',
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+    : [
+        `You are an expert first-person dialogue & podcast scriptwriter.`,
+        `INDEPENDENT DIALOGUE PARAMETERS:`,
+        `- Tone & Vocabulary Style ("Стиль диалога"): "${stylePreset.title}" (${stylePreset.subtitle}). ${stylePreset.personaDirective}`,
+        `- Text Fidelity ("Верность тексту"): "${fidelityPreset.title}" (${fidelityPreset.subtitle}). ${fidelityPreset.fidelityDirective}`,
+        `CRITICAL CONVERSATIONAL RULES FOR ALL MODES:`,
+        `1. NATURAL CONVERSATIONAL RHYTHM: Never sound dry, like a textbook, or like a report. Use lively interruptions, questions between hosts, emotional reactions, smooth transitions, rhetorical questions, humor, and storytelling.`,
+        `2. NO COMPRESSION OR SKIPPING: Do NOT compress or abbreviate the source material. Unpack every nuance through natural back-and-forth turns, reactions, examples, and commentary so the dialogue hits the full target word count.`,
+        `3. FACTUAL INTEGRITY: Keep real facts from the source accurate; clearly frame any invented tangent, comparison, or exaggeration as an opinion or joke, never as a fact from the source.`,
+        `4. STRICTLY FIRST-PERSON ("от первого лица"): Both speakers talk directly as "я / мы" (or "I / we"). Never narrate in the third person ("${host1Name} говорит...", etc.).`,
+        `5. NO STAGE DIRECTIONS OR REPEATED NAMES: Never put parentheses, brackets, or asterisks like "(смеётся)" or "[пауза]" because TTS reads everything aloud. After the initial greeting in Lines 1–2, do NOT call each other by name repeatedly inside spoken lines.`,
+        languageRule,
+        `7. REQUIRED FORMAT: Strictly one turn per line using "${host1Name}: [spoken dialogue]" or "${host2Name}: [spoken dialogue]" with no extra headings or markdown.`,
+        systemInstruction?.trim() || '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
   const usePermissiveSafety =
     Boolean(allowNsfw) || dialogueStyle === 'explicit' || dialogueStyle === 'unhinged';
@@ -685,6 +744,7 @@ export const generatePodcastAudioServer = async (params: {
   host1Name: string;
   host2Name: string;
   dialogueStyle?: PodcastStyleId;
+  fidelity?: PodcastFidelityId;
   podcastLanguage?: PodcastLanguage;
 }): Promise<{ audioBase64: string; mimeType: string }> => {
   ensureApiKey();
@@ -695,9 +755,12 @@ export const generatePodcastAudioServer = async (params: {
     host1Name,
     host2Name,
     dialogueStyle = 'standard',
+    fidelity,
     podcastLanguage,
   } = params;
-  const stylePreset = getPodcastStyleById(dialogueStyle);
+  const effectiveAudioStyleId =
+    fidelity === 'training' || dialogueStyle === 'training' ? 'training' : dialogueStyle;
+  const stylePreset = getPodcastStyleById(effectiveAudioStyleId);
 
   const hasCyrillic = /[а-яА-ЯёЁ]/.test(script);
   const hasLatin = /[a-zA-Z]{2,}/.test(script);

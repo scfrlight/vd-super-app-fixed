@@ -8,7 +8,7 @@ import { UploadedFileCard } from './components/UploadedFileCard';
 import { ExtractionResult } from './components/ExtractionResult';
 import { PdfViewer } from './components/PdfViewer';
 import { Button } from './components/Button';
-import { ScanText, Mic, FileText, Youtube, Settings, Sun, Moon, Mail, PencilRuler, Zap, Shield, ShieldAlert, Home, File as FileIcon, MicVocal, Info, Camera, Upload, Trash2, Headphones, MessageSquare, LayoutGrid, Monitor, Smartphone, Menu, PanelLeftClose, PanelLeftOpen, Eye } from './components/Icons';
+import { ScanText, Mic, FileText, Youtube, Settings, Sun, Moon, Mail, PencilRuler, Zap, Shield, ShieldAlert, Home, File as FileIcon, MicVocal, Info, Camera, Upload, Trash2, Headphones, MessageSquare, LayoutGrid, Monitor, Smartphone, Menu, PanelLeftClose, PanelLeftOpen, Eye, GraduationCap } from './components/Icons';
 import { MicrophoneInputCard } from './components/MicrophoneInputCard';
 import { CameraCaptureModal } from './components/CameraCaptureModal';
 import { YouTubeInput } from './components/YouTubeInput';
@@ -70,6 +70,7 @@ export default function App() {
     language: 'Auto' as OcrRecognitionLanguage,
     outputFormat: 'markdown',
     ignoreHeadersFooters: true,
+    trainingMode: false,
     style: 'Auto',
     tone: 'Auto',
     length: 'Auto',
@@ -480,6 +481,34 @@ export default function App() {
     }
   };
 
+  const syncPodcastTrainingMode = useCallback((enabled: boolean) => {
+    if (enabled) {
+      setPodcastFidelity('training');
+      setPodcastStyle('training');
+    } else {
+      setPodcastFidelity((prev) => (prev === 'training' ? 'balanced' : prev));
+      setPodcastStyle((prev) => (prev === 'training' ? 'standard' : prev));
+    }
+  }, []);
+
+  const handleToggleTrainingMode = useCallback(() => {
+    setOcrSettings((prev) => {
+      const nextEnabled = !prev.trainingMode;
+      syncPodcastTrainingMode(nextEnabled);
+      return { ...prev, trainingMode: nextEnabled };
+    });
+  }, [syncPodcastTrainingMode]);
+
+  const handleOcrSettingsChange = useCallback(
+    (nextSettings: OcrSettings) => {
+      if (Boolean(nextSettings.trainingMode) !== Boolean(ocrSettings.trainingMode)) {
+        syncPodcastTrainingMode(Boolean(nextSettings.trainingMode));
+      }
+      setOcrSettings(nextSettings);
+    },
+    [ocrSettings.trainingMode, syncPodcastTrainingMode]
+  );
+
   const handleGeneratePodcastAudio = async () => {
     if (!currentResult?.podcastScript) return;
     setIsGeneratingAudio(true);
@@ -492,7 +521,8 @@ export default function App() {
         effectiveHost1Name,
         effectiveHost2Name,
         podcastStyle,
-        podcastLanguage
+        podcastLanguage,
+        podcastFidelity
       );
       handleUpdateResult(activeResultIndex, { audioUrl: url });
       addToast('success', 'Audio Generated');
@@ -708,6 +738,8 @@ export default function App() {
             onToggleSmartDescription={() => setSmartDescriptionEnabled(!smartDescriptionEnabled)}
             imageDescriptionDepth={imageDescriptionDepth}
             onChangeImageDescriptionDepth={setImageDescriptionDepth}
+            trainingModeEnabled={Boolean(ocrSettings.trainingMode)}
+            onToggleTrainingMode={handleToggleTrainingMode}
           />
         ) : (
           <div className="space-y-2">
@@ -805,6 +837,40 @@ export default function App() {
               onChange={setImageDescriptionDepth}
               disabled={!smartDescriptionEnabled}
             />
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(ocrSettings.trainingMode)}
+              onClick={handleToggleTrainingMode}
+              title={t.trainingModeDesc}
+              className={`w-full px-3 ${isMobile ? 'min-h-[44px] py-2.5' : 'py-2'} rounded-[8px] flex items-center justify-between bg-[var(--bg-raised)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] transition-colors duration-150 text-left`}
+              style={
+                ocrSettings.trainingMode
+                  ? { borderColor: 'var(--accent-podcast)', backgroundColor: 'var(--accent-podcast-tint)' }
+                  : undefined
+              }
+            >
+              <div className="flex items-center gap-2 min-w-0 pr-2">
+                <GraduationCap
+                  className="w-4 h-4 flex-shrink-0 transition-colors"
+                  style={{ color: ocrSettings.trainingMode ? 'var(--accent-podcast)' : 'var(--text-subtle)' }}
+                />
+                <span className="font-medium text-[var(--text-primary)] text-xs truncate">{t.trainingMode}</span>
+              </div>
+              <div
+                className="relative w-9 h-5 rounded-full transition-colors duration-150 flex-shrink-0"
+                style={{
+                  backgroundColor: ocrSettings.trainingMode ? 'var(--accent-podcast-solid)' : 'var(--border-strong)',
+                }}
+              >
+                <div
+                  className={`absolute top-0.5 left-0.5 bg-white w-4 h-4 rounded-full shadow-sm transition-transform duration-150 ${
+                    ocrSettings.trainingMode ? 'translate-x-4' : ''
+                  }`}
+                />
+              </div>
+            </button>
           </div>
 
           {extractErrorMsg && !safetyBlockedError && (
@@ -845,9 +911,11 @@ export default function App() {
             isLoading={status === AppStatus.PROCESSING}
             variant="primary"
             className={`w-full ${isMobile ? 'min-h-[44px]' : 'py-2.5'} text-sm`}
-            icon={<ScanText className="w-4 h-4" />}
+            icon={ocrSettings.trainingMode ? <GraduationCap className="w-4 h-4" /> : <ScanText className="w-4 h-4" />}
           >
-            {uploadedFiles.some((f) => f.type.startsWith('image/')) && smartDescriptionEnabled
+            {ocrSettings.trainingMode
+              ? t.extractTraining
+              : uploadedFiles.some((f) => f.type.startsWith('image/')) && smartDescriptionEnabled
               ? t.analyzeImage
               : t.extractText}
           </Button>
@@ -1048,7 +1116,7 @@ export default function App() {
                   <div className="flex-1 min-h-0 p-3 flex flex-col overflow-hidden">
                     <OcrSettingsPanel
                       settings={ocrSettings}
-                      onSettingsChange={setOcrSettings}
+                      onSettingsChange={handleOcrSettingsChange}
                       language={interfaceLanguage}
                       onClose={() => setShowOcrSettings(false)}
                     />
@@ -1767,7 +1835,7 @@ export default function App() {
                     <div className="flex-1 min-h-0 flex flex-col">
                       <OcrSettingsPanel
                         settings={ocrSettings}
-                        onSettingsChange={setOcrSettings}
+                        onSettingsChange={handleOcrSettingsChange}
                         language={interfaceLanguage}
                         onClose={() => setShowOcrSettings(false)}
                       />

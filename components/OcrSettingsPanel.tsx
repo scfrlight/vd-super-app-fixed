@@ -1,5 +1,5 @@
 import React from 'react';
-import { Settings, Check, FileCode, Eraser, FileText, X } from './Icons';
+import { Settings, Check, FileCode, Eraser, FileText, X, GraduationCap } from './Icons';
 import { OcrSettings } from '../types';
 import { translations, Language, TranslationContent } from '../utils/translations';
 import { StudioSelect } from './StudioSelect';
@@ -142,6 +142,38 @@ export const OcrSettingsPanel: React.FC<OcrSettingsPanelProps> = ({
               }}
             >
               {settings.ignoreHeadersFooters && <Check className="w-3 h-3" />}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleChange('trainingMode', !settings.trainingMode)}
+            className="w-full flex items-center justify-between p-3 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-raised)] hover:border-[var(--border-strong)] transition-colors duration-150 text-left"
+            style={
+              settings.trainingMode
+                ? { borderColor: 'var(--accent-podcast)', backgroundColor: 'var(--accent-podcast-tint)' }
+                : undefined
+            }
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <GraduationCap
+                className="w-4 h-4 flex-shrink-0"
+                style={{ color: settings.trainingMode ? 'var(--accent-podcast)' : 'var(--text-subtle)' }}
+              />
+              <div className="flex flex-col min-w-0">
+                <span className="text-xs font-medium text-[var(--text-primary)]">{t.trainingMode}</span>
+                <span className="text-[11px] text-[var(--text-muted)]">{t.trainingModeDesc}</span>
+              </div>
+            </div>
+            <div
+              className="w-4 h-4 rounded flex items-center justify-center flex-shrink-0 ml-2 border transition-colors"
+              style={{
+                backgroundColor: settings.trainingMode ? 'var(--accent-podcast-solid)' : 'transparent',
+                borderColor: settings.trainingMode ? 'var(--accent-podcast-solid)' : 'var(--border-strong)',
+                color: '#121110',
+              }}
+            >
+              {settings.trainingMode && <Check className="w-3 h-3" />}
             </div>
           </button>
         </div>

@@ -44,6 +44,52 @@ const postJson = async <T>(url: string, body: Record<string, unknown>): Promise<
   return payload as T;
 };
 
+const postJob = async <T>(startUrl: string, body: Record<string, unknown>): Promise<T> => {
+  const { jobId } = await postJson<{ jobId: string }>(startUrl, body);
+  const deadline = Date.now() + 60 * 60 * 1000;
+  let consecutivePollFailures = 0;
+
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    let pollRes: Response;
+    try {
+      pollRes = await fetch(`/api/gemini/jobs/${encodeURIComponent(jobId)}`);
+    } catch (err) {
+      consecutivePollFailures++;
+      if (consecutivePollFailures >= 6) {
+        throw err instanceof Error ? err : new Error('Network error while checking generation status.');
+      }
+      continue;
+    }
+
+    const payload = await pollRes.json().catch(() => ({})) as {
+      status?: 'pending' | 'done' | 'error';
+      result?: T;
+      error?: string;
+    };
+
+    if (!pollRes.ok) {
+      if (pollRes.status >= 500 && consecutivePollFailures < 5) {
+        consecutivePollFailures++;
+        continue;
+      }
+      throw new Error(payload.error || `Request failed (${pollRes.status})`);
+    }
+
+    consecutivePollFailures = 0;
+
+    if (payload.status === 'done') {
+      return payload.result as T;
+    }
+    if (payload.status === 'error') {
+      throw new Error(payload.error || 'Generation failed.');
+    }
+  }
+
+  throw new Error('Generation timed out after 60 minutes. Please try again with a shorter input.');
+};
+
 const postSseStream = async (
   url: string,
   body: Record<string, unknown>,
@@ -173,7 +219,7 @@ export const extractTextFromDocument = async (
     }
   }
 
-  const data = await postJson<{ text: string }>('/api/gemini/extract', {
+  const data = await postJob<{ text: string }>('/api/gemini/extract/start', {
     base64Data: isDocx || isPptx ? undefined : base64Data,
     docxHtml,
     pptxContent,
@@ -196,7 +242,7 @@ export const generatePodcastScript = async (
   fidelity: PodcastFidelityId = 'balanced',
   systemInstruction?: string
 ): Promise<string> => {
-  const data = await postJson<{ script: string }>('/api/gemini/podcast-script', {
+  const data = await postJob<{ script: string }>('/api/gemini/podcast-script/start', {
     text,
     targetLanguage,
     host1Name,
@@ -215,9 +261,10 @@ export const generatePodcastAudio = async (
   host1Name: string,
   host2Name: string,
   dialogueStyle: PodcastStyleId = 'standard',
-  podcastLanguage: PodcastLanguage = 'English'
+  podcastLanguage: PodcastLanguage = 'English',
+  fidelity: PodcastFidelityId = 'balanced'
 ): Promise<string> => {
-  const data = await postJson<{ audioBase64: string; mimeType: string }>('/api/gemini/podcast-audio', {
+  const data = await postJob<{ audioBase64: string; mimeType: string }>('/api/gemini/podcast-audio/start', {
     script,
     host1Voice,
     host2Voice,
@@ -225,6 +272,7 @@ export const generatePodcastAudio = async (
     host2Name,
     dialogueStyle,
     podcastLanguage,
+    fidelity,
   });
   return base64ToAudioObjectUrl(data.audioBase64, data.mimeType || 'audio/wav');
 };
@@ -291,7 +339,7 @@ export const generateSpeech = async (
   voiceName: string = 'Puck',
   language?: string
 ): Promise<string> => {
-  const data = await postJson<{ audioBase64: string; mimeType: string }>('/api/gemini/tts', {
+  const data = await postJob<{ audioBase64: string; mimeType: string }>('/api/gemini/tts/start', {
     text,
     voiceName,
     language,

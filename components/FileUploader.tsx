@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { AlertCircle, Camera, ScanText } from './Icons';
+import { AlertCircle, Camera, ScanText, GraduationCap } from './Icons';
 import { translations, Language } from '../utils/translations';
 import { ImageDescriptionDepth } from '../types';
 import { ImageDepthControl } from './ImageDepthControl';
@@ -15,6 +15,8 @@ interface FileUploaderProps {
   onToggleSmartDescription: () => void;
   imageDescriptionDepth: ImageDescriptionDepth;
   onChangeImageDescriptionDepth: (depth: ImageDescriptionDepth) => void;
+  trainingModeEnabled: boolean;
+  onToggleTrainingMode: () => void;
 }
 
 export const FileUploader: React.FC<FileUploaderProps> = ({
@@ -26,6 +28,8 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
   onToggleSmartDescription,
   imageDescriptionDepth,
   onChangeImageDescriptionDepth,
+  trainingModeEnabled,
+  onToggleTrainingMode,
 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -147,6 +151,47 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
           onChange={onChangeImageDescriptionDepth}
           disabled={!smartDescriptionEnabled}
         />
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={trainingModeEnabled}
+          onClick={onToggleTrainingMode}
+          title={t.trainingModeDesc}
+          className="w-full px-3.5 py-2.5 min-h-[44px] rounded-[12px] flex items-center justify-between bg-[var(--bg-raised)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] transition-colors duration-150 text-left"
+          style={
+            trainingModeEnabled
+              ? { borderColor: 'var(--accent-podcast)', backgroundColor: 'var(--accent-podcast-tint)' }
+              : undefined
+          }
+        >
+          <div className="flex items-center gap-2.5 min-w-0 pr-2">
+            <GraduationCap
+              className="w-4 h-4 flex-shrink-0"
+              style={{ color: trainingModeEnabled ? 'var(--accent-podcast)' : 'var(--text-subtle)' }}
+            />
+            <div className="min-w-0">
+              <div className="font-medium text-[var(--text-primary)] text-xs truncate">
+                {t.trainingMode}
+              </div>
+              <div className="text-[10px] text-[var(--text-muted)] truncate">
+                {t.trainingModeDesc}
+              </div>
+            </div>
+          </div>
+          <div
+            className="relative w-10 h-5 rounded-full transition-colors duration-200 flex-shrink-0"
+            style={{
+              backgroundColor: trainingModeEnabled ? 'var(--accent-podcast-solid)' : 'var(--border-strong)',
+            }}
+          >
+            <div
+              className={`absolute top-0.5 left-0.5 bg-white w-4 h-4 rounded-full shadow-sm transition-transform duration-200 ${
+                trainingModeEnabled ? 'translate-x-5' : ''
+              }`}
+            />
+          </div>
+        </button>
       </div>
 
       {error && (

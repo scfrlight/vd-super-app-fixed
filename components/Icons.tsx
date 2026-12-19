@@ -95,7 +95,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Eye,
-  ArrowUpRight
+  ArrowUpRight,
+  GraduationCap,
+  BookOpen
 } from 'lucide-react';
 
 export { 
@@ -192,5 +194,7 @@ export {
   PanelLeftClose,
   PanelLeftOpen,
   Eye,
-  ArrowUpRight
+  ArrowUpRight,
+  GraduationCap,
+  BookOpen
 };

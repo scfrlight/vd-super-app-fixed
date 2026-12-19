@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +61,78 @@ const setupSseHeaders = (res: Response) => {
   res.flushHeaders?.();
 };
 
+interface AsyncJob {
+  status: 'pending' | 'done' | 'error';
+  result?: unknown;
+  error?: string;
+  errorStatus?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+const asyncJobs = new Map<string, AsyncJob>();
+const JOB_TTL_MS = 60 * 60 * 1000;
+
+const cleanupExpiredJobs = () => {
+  const now = Date.now();
+  for (const [id, job] of asyncJobs.entries()) {
+    if (now - job.updatedAt > JOB_TTL_MS) {
+      asyncJobs.delete(id);
+    }
+  }
+};
+
+const enqueueJob = (res: Response, runner: () => Promise<unknown>) => {
+  cleanupExpiredJobs();
+  const jobId = crypto.randomUUID();
+  const now = Date.now();
+  asyncJobs.set(jobId, { status: 'pending', createdAt: now, updatedAt: now });
+
+  void runner()
+    .then((result) => {
+      const existing = asyncJobs.get(jobId);
+      if (existing) {
+        existing.status = 'done';
+        existing.result = result;
+        existing.updatedAt = Date.now();
+      }
+    })
+    .catch((error) => {
+      const { status, message } = formatGeminiError(error);
+      console.error('[Gemini Job Error]', message);
+      const existing = asyncJobs.get(jobId);
+      if (existing) {
+        existing.status = 'error';
+        existing.error = message;
+        existing.errorStatus = status;
+        existing.updatedAt = Date.now();
+      }
+    });
+
+  res.status(202).json({ jobId });
+};
+
+app.get('/api/gemini/jobs/:id', (req: Request, res: Response) => {
+  cleanupExpiredJobs();
+  const jobId = String(req.params.id || '');
+  const job = asyncJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Generation job not found or expired. Please try again.' });
+    return;
+  }
+  if (job.status === 'pending') {
+    job.updatedAt = Date.now();
+    res.json({ status: 'pending' });
+    return;
+  }
+  asyncJobs.delete(jobId);
+  if (job.status === 'error') {
+    res.json({ status: 'error', error: job.error || 'Generation failed.', errorStatus: job.errorStatus });
+    return;
+  }
+  res.json({ status: 'done', result: job.result });
+});
+
 app.post('/api/gemini/extract', async (req: Request, res: Response) => {
   try {
     const { mimeType, base64Data, docxHtml, pptxContent } = req.body ?? {};
@@ -72,6 +145,15 @@ app.post('/api/gemini/extract', async (req: Request, res: Response) => {
   } catch (error) {
     sendError(res, error);
   }
+});
+
+app.post('/api/gemini/extract/start', (req: Request, res: Response) => {
+  const { mimeType, base64Data, docxHtml, pptxContent } = req.body ?? {};
+  if (typeof mimeType !== 'string' || (!base64Data && !docxHtml && !pptxContent)) {
+    res.status(400).json({ error: 'Invalid document payload.' });
+    return;
+  }
+  enqueueJob(res, async () => ({ text: await extractTextFromDocumentServer(req.body) }));
 });
 
 app.post('/api/gemini/podcast-script', async (req: Request, res: Response) => {
@@ -88,6 +170,15 @@ app.post('/api/gemini/podcast-script', async (req: Request, res: Response) => {
   }
 });
 
+app.post('/api/gemini/podcast-script/start', (req: Request, res: Response) => {
+  const { text, targetLanguage, host1Name, host2Name } = req.body ?? {};
+  if (typeof text !== 'string' || typeof targetLanguage !== 'string' || typeof host1Name !== 'string' || typeof host2Name !== 'string') {
+    res.status(400).json({ error: 'Invalid podcast script parameters.' });
+    return;
+  }
+  enqueueJob(res, async () => ({ script: await generatePodcastScriptServer(req.body) }));
+});
+
 app.post('/api/gemini/podcast-audio', async (req: Request, res: Response) => {
   try {
     const { script, host1Voice, host2Voice, host1Name, host2Name } = req.body ?? {};
@@ -102,6 +193,15 @@ app.post('/api/gemini/podcast-audio', async (req: Request, res: Response) => {
   }
 });
 
+app.post('/api/gemini/podcast-audio/start', (req: Request, res: Response) => {
+  const { script, host1Voice, host2Voice, host1Name, host2Name } = req.body ?? {};
+  if (typeof script !== 'string' || typeof host1Voice !== 'string' || typeof host2Voice !== 'string' || typeof host1Name !== 'string' || typeof host2Name !== 'string') {
+    res.status(400).json({ error: 'Invalid podcast audio parameters.' });
+    return;
+  }
+  enqueueJob(res, () => generatePodcastAudioServer(req.body));
+});
+
 app.post('/api/gemini/tts', async (req: Request, res: Response) => {
   try {
     const { text } = req.body ?? {};
@@ -114,6 +214,15 @@ app.post('/api/gemini/tts', async (req: Request, res: Response) => {
   } catch (error) {
     sendError(res, error);
   }
+});
+
+app.post('/api/gemini/tts/start', (req: Request, res: Response) => {
+  const { text } = req.body ?? {};
+  if (typeof text !== 'string' || !text.trim()) {
+    res.status(400).json({ error: 'Text is required for speech generation.' });
+    return;
+  }
+  enqueueJob(res, () => generateSpeechServer(req.body));
 });
 
 app.post('/api/gemini/image/generate', async (req: Request, res: Response) => {
@@ -603,6 +712,11 @@ async function startServer() {
       }
     });
   });
+
+  httpServer.requestTimeout = 0;
+  httpServer.timeout = 0;
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 120_000;
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);

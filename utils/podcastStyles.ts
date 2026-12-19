@@ -73,6 +73,17 @@ export const PODCAST_STYLES: PodcastStyleOption[] = [
     ttsStyleHost1: 'Raw, unfiltered, intensely expressive adult speaker',
     ttsStyleHost2: 'Blunt, emotionally charged, uncensored co-host',
   },
+  {
+    id: 'training',
+    title: 'Режим обучения (Тренинг)',
+    subtitle: 'Инструктор и курсант: чётко, на среднем темпе, для запоминания',
+    personaDirective:
+      'Tone & Persona: Focused maritime/technical training briefing between an experienced Instructor (Host 1) and an attentive Trainee (Host 2). Calm, confident, well-paced, zero empty small talk or fluff. Every exchange teaches, clarifies why a rule matters, repeats key terms, numbers, and sequences deliberately so the listener memorizes them, and runs brief oral recall checks.',
+    ttsStyleHost1:
+      'Calm, clear, authoritative training instructor speaking at a steady, measured medium pace with crisp articulation and deliberate emphasis on key terms, numbers, and safety procedures',
+    ttsStyleHost2:
+      'Focused, articulate trainee co-host speaking at a steady medium pace, repeating key definitions aloud and answering recall checks clearly',
+  },
 ];
 
 export const getPodcastStyleById = (id?: PodcastStyleId | string): PodcastStyleOption => {
